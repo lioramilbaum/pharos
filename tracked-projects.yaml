@@ -1,0 +1,67 @@
+# Projects Pharos tracks.
+# First scope: Java/Maven runtime libraries, ranked by MVNRepository usages
+# (number of Maven Central artifacts that depend on each), November 2026.
+# Test-only, build-only and language-runtime artifacts are left out.
+# Example CVEs are for orientation only; OSV is the source of truth.
+
+ecosystem: maven
+
+projects:
+  - name: SLF4J API
+    coordinates: org.slf4j:slf4j-api
+    upstream: https://github.com/qos-ch/slf4j
+    usages: 94443
+
+  - name: Apache Commons Lang 3
+    coordinates: org.apache.commons:commons-lang3
+    upstream: https://github.com/apache/commons-lang
+    usages: 50608
+    example_cves: [CVE-2025-48924]
+
+  - name: Guava
+    coordinates: com.google.guava:guava
+    upstream: https://github.com/google/guava
+    usages: 50602
+    example_cves: [CVE-2018-10237, CVE-2020-8908, CVE-2023-2976]
+
+  - name: Apache Commons IO
+    coordinates: commons-io:commons-io
+    upstream: https://github.com/apache/commons-io
+    usages: 46565
+    example_cves: [CVE-2021-29425, CVE-2024-47554]
+
+  - name: Jackson Databind
+    coordinates: com.fasterxml.jackson.core:jackson-databind
+    upstream: https://github.com/FasterXML/jackson-databind
+    usages: 43630
+    example_cves: [CVE-2020-36518, CVE-2022-42003, CVE-2022-42004]
+
+  - name: Gson
+    coordinates: com.google.code.gson:gson
+    upstream: https://github.com/google/gson
+    usages: 35715
+    example_cves: [CVE-2022-25647]
+
+  - name: Logback Classic
+    coordinates: ch.qos.logback:logback-classic
+    upstream: https://github.com/qos-ch/logback
+    usages: 34942
+    example_cves: [CVE-2021-42550, CVE-2023-6378, CVE-2024-12798]
+
+  - name: Apache Log4j 2 Core
+    coordinates: org.apache.logging.log4j:log4j-core
+    upstream: https://github.com/apache/logging-log4j2
+    usages: 19656
+    example_cves: [CVE-2021-44228, CVE-2021-45046, CVE-2021-44832]
+
+  - name: Spring Framework (spring-context)
+    coordinates: org.springframework:spring-context
+    upstream: https://github.com/spring-projects/spring-framework
+    usages: null  # not shown by MVNRepository
+    example_cves: [CVE-2022-22965, CVE-2023-20861]
+
+  - name: Apache Log4j 1.x
+    coordinates: log4j:log4j
+    upstream: https://github.com/apache/logging-log4j1  # archived, end-of-life
+    usages: null  # not shown by MVNRepository
+    example_cves: [CVE-2019-17571, CVE-2021-4104, CVE-2022-23305]
