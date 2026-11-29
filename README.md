@@ -21,13 +21,14 @@ and publishes them openly:
 2. **Writes the fix**, with AI-assisted backporting, then builds it and runs the
    project's own tests plus a test that reproduces the vulnerability.
 3. **Reviews** every patch by a human before it ships.
-4. **Builds and signs** each artifact reproducibly (SLSA), with Sigstore
+4. **Sends fixes upstream** as pull requests and tracks them until they are
+   merged or closed, so the original project can adopt them, without delaying
+   publication.
+5. **Builds and signs** each artifact reproducibly (SLSA), with Sigstore
    signatures, an SBOM and a VEX statement.
-5. **Publishes** patched artifacts to public package repositories with clearly
-   marked versions (for example `2.17.1-pharos.1`), plus OSV advisories so
-   tools like Renovate and Dependabot can pick them up.
-6. **Sends fixes upstream** through coordinated disclosure, so the original
-   project can adopt them.
+6. **Publishes** patched artifacts to public package repositories with clearly
+   marked versions (for example `2.17.1-pharos.1`), plus OSV advisories intended
+   for OSV-based tools such as Renovate and OSV-Scanner.
 
 See [docs/architecture.md](docs/architecture.md) for details.
 
@@ -35,8 +36,10 @@ See [docs/architecture.md](docs/architecture.md) for details.
 
 - **Open by default.** Every fix is public from day one. There is no paid
   early-access tier.
-- **Upstream first.** Fixes are offered to the original project; Pharos is a
-  bridge for versions upstream no longer maintains, not a fork.
+- **Upstream first.** Fixes are offered to the original project as pull
+  requests, and Pharos does not wait for upstream to accept them before
+  publishing. Pharos is a bridge for versions upstream no longer maintains, not
+  a fork.
 - **Verifiable.** Every artifact can be rebuilt and its signature checked, so you
   do not have to take our word for it.
 - **Respectful of maintainers.** No unreviewed, AI-generated reports or patches

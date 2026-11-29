@@ -7,10 +7,10 @@ version into a signed, tested, published fix.
 advisories + usage data
         │
         ▼
- 1. Select ──► 2. Fix ──► 3. Review ──► 4. Build & sign ──► 5. Publish
-                                                              │
-                                                              ▼
-                                                     6. Send upstream
+ 1. Select ──► 2. Fix ──► 3. Review ──► 4. Send upstream ──► 5. Build & sign
+                                                                │
+                                                                ▼
+                                                                6. Publish
 ```
 
 ## 1. Select
@@ -40,29 +40,50 @@ Output: a candidate patch with tests and an explanation.
 - At least one human reviewer approves each patch before it ships.
 - Reviewers check correctness, minimality and API/behavior compatibility.
 
-## 4. Build and sign
+## 4. Send upstream
+
+- Pharos opens a pull request with each fix on the upstream project and tracks
+  it until it is merged or closed, recording whether the fix was accepted.
+- Publishing does not wait for the outcome. If upstream cannot accept a pull
+  request (for example, an archived repository such as Log4j 1.x), Pharos
+  records that and still publishes.
+- Building, signing and publishing (stages 5 and 6) come after this step.
+  [GOVERNANCE.md](../GOVERNANCE.md) rule 1 requires the pull request before a
+  fix is published, where upstream can accept one; Pharos opens it before
+  building and signing release artifacts.
+
+Open question: how embargoed vulnerabilities are handled, including how they are
+reported upstream and how their fixes are built and signed without exposing
+them (signing with the public Sigstore instance writes to a public log by
+default). Pharos follows upstream embargo dates; until embargo handling is
+defined (including in the MVP), it works only on publicly disclosed
+vulnerabilities.
+
+## 5. Build and sign
 
 - Reproducible builds, aiming for [SLSA](https://slsa.dev) Build Level 3.
 - Artifacts signed with [Sigstore](https://www.sigstore.dev).
 - Each artifact ships with an SBOM and a VEX statement describing which
   vulnerabilities it fixes.
 
-## 5. Publish
+## 6. Publish
 
 - Patched artifacts go to Pharos package repositories (Maven first), under the
   original coordinates with a marked version, for example `2.17.1-pharos.1`.
 - Pharos publishes OSV advisories whose fixed versions point at these
-  artifacts, so dependency tools (Renovate, Dependabot, OSV-Scanner) can
-  suggest them automatically.
+  artifacts, intended for tools that consume OSV data (Renovate, OSV-Scanner).
 
 Open question: how each ecosystem's version ordering treats the `-pharos.N`
 suffix. This must be tested per ecosystem before publishing.
 
-## 6. Send upstream
-
-- Fixes are offered to the upstream project through its security process,
-  following coordinated disclosure and embargo dates.
-- Pharos tracks whether each fix was accepted upstream.
+Open question: Renovate's OSV-based alerts come from the OSV.dev database (the
+experimental, opt-in osvVulnerabilityAlerts option, direct dependencies only),
+not from arbitrary feeds. It can also read GitHub's vulnerability alerts.
+Through the OSV route, Pharos advisories reach it only if OSV.dev imports them,
+or if a self-hosted Renovate is pointed at a database mirror that includes them.
+It is not yet verified that OSV-Scanner picks up Pharos advisories either. Both
+must be tested before the docs claim that Renovate or OSV-Scanner suggests
+Pharos fixes.
 
 ## Prior art to build on
 
