@@ -3,6 +3,9 @@
 Pharos is a pipeline that turns a known vulnerability in an unmaintained
 version into a signed, tested, published fix.
 
+The pipeline's code layout, where its jobs run and the data passed between stages
+are recorded in [ADR 0001](decisions/0001-pipeline-codebase.md).
+
 ```
 advisories + usage data
         │
@@ -21,7 +24,7 @@ advisories + usage data
   (download counts, dependents, SBOMs that users choose to share).
 - Prefer versions that upstream no longer patches.
 
-Output: a queue of `(package, version line, vulnerability)` work items.
+Output: `WorkQueue`, a ranked queue of work items (`(package, version line, vulnerability)`).
 
 ## 2. Fix
 
@@ -33,12 +36,14 @@ Output: a queue of `(package, version line, vulnerability)` work items.
   - pass a regression test that reproduces the vulnerability and fails without
     the fix.
 
-Output: a candidate patch with tests and an explanation.
+Output: `CandidatePatch`, a candidate patch with tests and an explanation.
 
 ## 3. Review
 
 - At least one human reviewer approves each patch before it ships.
 - Reviewers check correctness, minimality and API/behavior compatibility.
+
+Output: `ReviewDecision`, the decision and the approved commit.
 
 ## 4. Send upstream
 
@@ -51,6 +56,8 @@ Output: a candidate patch with tests and an explanation.
   [GOVERNANCE.md](../GOVERNANCE.md) rule 1 requires the pull request before a
   fix is published, where upstream can accept one; Pharos opens it before
   building and signing release artifacts.
+
+Output: `UpstreamSubmission`, recording the pull request's status.
 
 Open question: how embargoed vulnerabilities are handled, including how they are
 reported upstream and how their fixes are built and signed without exposing
@@ -66,12 +73,16 @@ vulnerabilities.
 - Each artifact ships with an SBOM and a VEX statement describing which
   vulnerabilities it fixes.
 
+Output: `SignedBuild`, the signed artifacts with their SBOM, VEX and provenance.
+
 ## 6. Publish
 
 - Patched artifacts go to Pharos package repositories (Maven first), under the
   original coordinates with a marked version, for example `2.17.1-pharos.1`.
 - Pharos publishes OSV advisories whose fixed versions point at these
   artifacts, intended for tools that consume OSV data (Renovate, OSV-Scanner).
+
+Output: `Publication`, recording the published version and its advisory.
 
 Open question: how each ecosystem's version ordering treats the `-pharos.N`
 suffix. This must be tested per ecosystem before publishing.

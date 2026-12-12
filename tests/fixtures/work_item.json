@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "ecosystem": "maven",
+  "package": "com.fasterxml.jackson.core:jackson-databind",
+  "version_line": "2.13",
+  "base_version": "2.13.4",
+  "vulnerability": {
+    "id": "CVE-2022-42003",
+    "aliases": [
+      "GHSA-jjjh-jjxp-wpff"
+    ]
+  }
+}

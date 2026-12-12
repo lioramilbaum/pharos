@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "work_item_id": "maven:com.fasterxml.jackson.core:jackson-databind@2.13:CVE-2022-42003",
+  "status": "approved",
+  "pull_request_url": "https://example.invalid/pharos/pull/1",
+  "reviewers": [
+    "example-reviewer"
+  ],
+  "approved_commit": "0123456789abcdef0123456789abcdef01234567",
+  "decided_at": "2026-12-01T10:00:00Z"
+}

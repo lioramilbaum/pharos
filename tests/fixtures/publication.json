@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "work_item_id": "maven:com.fasterxml.jackson.core:jackson-databind@2.13:CVE-2022-42003",
+  "version": "2.13.4-pharos.1",
+  "repository_url": "https://example.invalid/pharos/maven/",
+  "osv_advisory_id": "PHAROS-EXAMPLE-0001",
+  "osv_advisory_url": "https://example.invalid/pharos/advisories/PHAROS-EXAMPLE-0001",
+  "published_at": "2026-12-01T10:00:00Z"
+}
