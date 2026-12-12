@@ -1,0 +1,243 @@
+"""Typed data passed between pipeline stages.
+
+Every top-level stage output carries a schema_version. Large or binary outputs
+(patches, builds, SBOMs, signatures) are held by reference through ArtifactRef,
+so no artifact or credential is embedded in a model or in PipelineState.
+"""
+
+from typing import Annotated, Any, Literal
+
+from pydantic import (
+    AnyUrl,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    computed_field,
+    model_validator,
+)
+
+
+class PharosModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ArtifactRef(PharosModel):
+    uri: AnyUrl
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    media_type: str | None = None
+
+
+class Vulnerability(PharosModel):
+    id: str = Field(pattern=r"^\S+$")
+    aliases: tuple[str, ...] = ()
+
+
+class WorkItem(PharosModel):
+    """One vulnerability in one version line of one package.
+
+    `id` is derived from the other fields, so it is never stored or accepted
+    as input: it is computed and always consistent.
+    """
+
+    schema_version: Literal[1] = 1
+    ecosystem: Literal["maven"]
+    package: str = Field(pattern=r"^[A-Za-z0-9_.\-]+:[A-Za-z0-9_.\-]+$")
+    version_line: str = Field(pattern=r"^[0-9A-Za-z_.\-]+$")
+    base_version: str = Field(min_length=1)
+    vulnerability: Vulnerability
+
+    @model_validator(mode="before")
+    @classmethod
+    def _check_supplied_id(cls, data: Any) -> Any:
+        # Round trips carry "id". It is accepted only when it equals the computed id.
+        if isinstance(data, dict) and "id" in data:
+            data = dict(data)
+            supplied = data.pop("id")
+            computed = cls.model_validate(data).id
+            if supplied != computed:
+                raise ValueError(f"id {supplied!r} does not match {computed!r}")
+        return data
+
+    @model_validator(mode="after")
+    def _base_version_on_line(self) -> "WorkItem":
+        if not self.base_version.startswith(self.version_line + "."):
+            raise ValueError(
+                f"base_version {self.base_version!r} is not on version line "
+                f"{self.version_line!r}"
+            )
+        return self
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def id(self) -> str:
+        return (
+            f"{self.ecosystem}:{self.package}@{self.version_line}"
+            f":{self.vulnerability.id}"
+        )
+
+
+class Candidate(PharosModel):
+    work_item: WorkItem
+    rank: int = Field(ge=1)
+    usage: int | None = Field(default=None, ge=0)
+    upstream_maintained: bool
+
+
+class WorkQueue(PharosModel):
+    """Stage 1 output (Select)."""
+
+    schema_version: Literal[1] = 1
+    generated_at: AwareDatetime
+    sources: tuple[Literal["osv", "ghsa"], ...]
+    items: tuple[Candidate, ...]
+
+    @model_validator(mode="after")
+    def _ranks_contiguous(self) -> "WorkQueue":
+        # Equality with 1..n also means items are stored in rank order.
+        ranks = [candidate.rank for candidate in self.items]
+        if ranks != list(range(1, len(ranks) + 1)):
+            raise ValueError("ranks must be unique, contiguous from 1, and sorted")
+        return self
+
+
+class FixGates(PharosModel):
+    builds: bool
+    no_new_test_failures: bool
+    regression_test_passes: bool
+
+
+class CandidatePatch(PharosModel):
+    """Stage 2 output (Fix)."""
+
+    schema_version: Literal[1] = 1
+    work_item_id: str = Field(min_length=1)
+    patch: ArtifactRef
+    regression_tests: tuple[str, ...] = Field(min_length=1)
+    # Empty means no upstream fix exists and the patch is written from scratch.
+    upstream_fix_commits: tuple[Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")], ...]
+    explanation: str = Field(min_length=1)
+    attempts: int = Field(ge=1)
+    gates: FixGates
+
+    @model_validator(mode="after")
+    def _all_gates_pass(self) -> "CandidatePatch":
+        failed = [
+            name for name, passed in self.gates.model_dump().items() if not passed
+        ]
+        if failed:
+            raise ValueError(f"gates not passed: {', '.join(failed)}")
+        return self
+
+
+class ReviewDecision(PharosModel):
+    """Stage 3 output (Review)."""
+
+    schema_version: Literal[1] = 1
+    work_item_id: str = Field(min_length=1)
+    status: Literal["approved", "changes_requested", "rejected"]
+    pull_request_url: HttpUrl
+    reviewers: tuple[str, ...]
+    approved_commit: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    decided_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _approval_is_pinned(self) -> "ReviewDecision":
+        if self.status == "approved":
+            if self.approved_commit is None:
+                raise ValueError("an approved review must name approved_commit")
+            if not self.reviewers:
+                raise ValueError("an approved review needs at least one reviewer")
+        elif self.approved_commit is not None:
+            raise ValueError("only an approved review may name approved_commit")
+        return self
+
+
+class UpstreamSubmission(PharosModel):
+    """Stage 4 output (Send upstream). Never blocks publication."""
+
+    schema_version: Literal[1] = 1
+    work_item_id: str = Field(min_length=1)
+    status: Literal["opened", "merged", "closed", "not_possible"]
+    pull_request_url: HttpUrl | None = None
+    reason: str | None = None
+    recorded_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _url_matches_status(self) -> "UpstreamSubmission":
+        if self.status == "not_possible":
+            if self.reason is None:
+                raise ValueError("status not_possible requires a reason")
+            if self.pull_request_url is not None:
+                raise ValueError("status not_possible must not have a pull_request_url")
+        elif self.pull_request_url is None:
+            raise ValueError(f"status {self.status!r} requires a pull_request_url")
+        return self
+
+
+class SignedArtifact(PharosModel):
+    artifact: ArtifactRef
+    signature_bundle: ArtifactRef
+
+
+class SignedBuild(PharosModel):
+    """Stage 5 output (Build and sign)."""
+
+    schema_version: Literal[1] = 1
+    work_item_id: str = Field(min_length=1)
+    source_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    version: str = Field(pattern=r"^.+-pharos\.[1-9][0-9]*$")
+    artifacts: tuple[SignedArtifact, ...] = Field(min_length=1)
+    sbom: ArtifactRef
+    vex: ArtifactRef
+    provenance: ArtifactRef
+
+
+class Publication(PharosModel):
+    """Stage 6 output (Publish)."""
+
+    schema_version: Literal[1] = 1
+    work_item_id: str = Field(min_length=1)
+    version: str = Field(pattern=r"^.+-pharos\.[1-9][0-9]*$")
+    repository_url: HttpUrl
+    osv_advisory_id: str = Field(pattern=r"^\S+$")
+    osv_advisory_url: HttpUrl
+    published_at: AwareDatetime
+
+
+class PipelineState(BaseModel):
+    """State of one work item moving through the per-item pipeline.
+
+    Not frozen, so it can later serve as LangGraph StateGraph state (#22).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    work_item: WorkItem
+    patch: CandidatePatch | None = None
+    review: ReviewDecision | None = None
+    upstream: UpstreamSubmission | None = None
+    upstream_error: str | None = None
+    build: SignedBuild | None = None
+    publication: Publication | None = None
+    halted_reason: str | None = None
+
+
+def pharos_version(base_version: str, n: int) -> str:
+    """Return the n-th Pharos version of base_version, e.g. 2.17.1-pharos.1."""
+    if n < 1:
+        raise ValueError("n must be at least 1")
+    return f"{base_version}-pharos.{n}"
+
+
+MODELS: dict[str, type[BaseModel]] = {
+    "work-item": WorkItem,
+    "work-queue": WorkQueue,
+    "candidate-patch": CandidatePatch,
+    "review-decision": ReviewDecision,
+    "upstream-submission": UpstreamSubmission,
+    "signed-build": SignedBuild,
+    "publication": Publication,
+    "pipeline-state": PipelineState,
+}

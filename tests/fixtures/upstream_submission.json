@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "work_item_id": "maven:com.fasterxml.jackson.core:jackson-databind@2.13:CVE-2022-42003",
+  "status": "opened",
+  "pull_request_url": "https://example.invalid/upstream/pull/1",
+  "recorded_at": "2026-12-01T10:00:00Z"
+}

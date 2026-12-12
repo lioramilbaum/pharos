@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "work_item_id": "maven:com.fasterxml.jackson.core:jackson-databind@2.13:CVE-2022-42003",
+  "patch": {
+    "uri": "https://example.invalid/pharos/jackson-databind-2.13.4-CVE-2022-42003.patch",
+    "sha256": "e3478abb46532303db6f876205cb05d1d92ccac8bda65afdca609f0d28a9f25b",
+    "media_type": "text/x-diff"
+  },
+  "regression_tests": [
+    "com.fasterxml.jackson.databind.seq.CVE202242003RegressionTest"
+  ],
+  "upstream_fix_commits": [],
+  "explanation": "Reject deeply nested single-value wrapper arrays instead of recursing without a limit.",
+  "attempts": 1,
+  "gates": {
+    "builds": true,
+    "no_new_test_failures": true,
+    "regression_test_passes": true
+  }
+}

@@ -54,6 +54,13 @@ libraries. See [tracked-projects.yaml](tracked-projects.yaml).
 
 Early planning. Nothing is published yet.
 
+## Development
+
+The pipeline is a Python package. See [docs/development.md](docs/development.md)
+for setup and commands, and
+[docs/decisions/0001-pipeline-codebase.md](docs/decisions/0001-pipeline-codebase.md)
+for the code layout and the data passed between stages.
+
 ## Governance
 
 See [GOVERNANCE.md](GOVERNANCE.md).

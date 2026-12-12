@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-01T10:00:00Z",
+  "sources": [
+    "osv",
+    "ghsa"
+  ],
+  "items": [
+    {
+      "work_item": {
+        "schema_version": 1,
+        "ecosystem": "maven",
+        "package": "com.fasterxml.jackson.core:jackson-databind",
+        "version_line": "2.13",
+        "base_version": "2.13.4",
+        "vulnerability": {
+          "id": "CVE-2022-42003",
+          "aliases": [
+            "GHSA-jjjh-jjxp-wpff"
+          ]
+        }
+      },
+      "rank": 1,
+      "usage": 43630,
+      "upstream_maintained": false
+    }
+  ]
+}

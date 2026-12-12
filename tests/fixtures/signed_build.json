@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "work_item_id": "maven:com.fasterxml.jackson.core:jackson-databind@2.13:CVE-2022-42003",
+  "source_commit": "0123456789abcdef0123456789abcdef01234567",
+  "version": "2.13.4-pharos.1",
+  "artifacts": [
+    {
+      "artifact": {
+        "uri": "https://example.invalid/pharos/jackson-databind-2.13.4-pharos.1.jar",
+        "sha256": "dad21e876f4ed804931a0997ad6cc304b7330e4bab07a1802ea522d23f9ffee8",
+        "media_type": "application/java-archive"
+      },
+      "signature_bundle": {
+        "uri": "https://example.invalid/pharos/jackson-databind-2.13.4-pharos.1.jar.sigstore.json",
+        "sha256": "1935d072d5e8186f09fd744f20af62cdb174b202e88742b6db2cfd32e18d6dc7",
+        "media_type": "application/vnd.dev.sigstore.bundle.v0.3+json"
+      }
+    }
+  ],
+  "sbom": {
+    "uri": "https://example.invalid/pharos/jackson-databind-2.13.4-pharos.1.cdx.json",
+    "sha256": "c781d9e61d31ac4f756d86ab870cdd348e77c39f070aef15ed85bece977743e9",
+    "media_type": "application/vnd.cyclonedx+json"
+  },
+  "vex": {
+    "uri": "https://example.invalid/pharos/jackson-databind-2.13.4-pharos.1.vex.json",
+    "sha256": "d5ae6ad37480ad1d577feac8e85f59b80095773fc1b7913945f14e97691f80d7",
+    "media_type": "application/openvex+json"
+  },
+  "provenance": {
+    "uri": "https://example.invalid/pharos/jackson-databind-2.13.4-pharos.1.intoto.jsonl",
+    "sha256": "8a490c96a9a7b85c56159dfd4ec831c2da26edcd14b99c9565d48111bb0520fb",
+    "media_type": "application/vnd.in-toto+json"
+  }
+}
