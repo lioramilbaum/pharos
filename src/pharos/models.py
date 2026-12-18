@@ -5,6 +5,7 @@ Every top-level stage output carries a schema_version. Large or binary outputs
 so no artifact or credential is embedded in a model or in PipelineState.
 """
 
+from collections.abc import Iterator
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -17,6 +18,9 @@ from pydantic import (
     computed_field,
     model_validator,
 )
+
+PACKAGE_PATTERN = r"^[A-Za-z0-9_.\-]+:[A-Za-z0-9_.\-]+$"
+VERSION_PATTERN = r"^[0-9A-Za-z][0-9A-Za-z._+\-]{0,127}$"
 
 
 class PharosModel(BaseModel):
@@ -86,7 +90,7 @@ class Candidate(PharosModel):
 
 
 class WorkQueue(PharosModel):
-    """Stage 1 output (Select)."""
+    """Output of ranking (#7): the ranked work items, made from an AffectedList."""
 
     schema_version: Literal[1] = 1
     generated_at: AwareDatetime
@@ -224,6 +228,101 @@ class PipelineState(BaseModel):
     halted_reason: str | None = None
 
 
+class TrackedProject(PharosModel):
+    """One entry in tracked-projects.yaml. Configuration, not a stage output."""
+
+    name: str = Field(min_length=1)
+    coordinates: str = Field(pattern=PACKAGE_PATTERN)
+    upstream: HttpUrl
+    usages: int | None = Field(default=None, ge=0)
+    example_cves: tuple[str, ...] = ()
+
+
+class TrackedProjects(PharosModel):
+    """The whole of tracked-projects.yaml."""
+
+    ecosystem: Literal["maven"]
+    projects: tuple[TrackedProject, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _coordinates_unique(self) -> "TrackedProjects":
+        coordinates = [project.coordinates for project in self.projects]
+        if len(set(coordinates)) != len(coordinates):
+            raise ValueError("tracked coordinates must be unique")
+        return self
+
+
+class ScannedPackage(PharosModel):
+    """A tracked package and how many released versions Maven Central lists for it."""
+
+    package: str = Field(pattern=PACKAGE_PATTERN)
+    released_versions: int = Field(ge=1)
+
+
+class AffectedPackage(PharosModel):
+    """The released versions of one package that one advisory affects."""
+
+    package: str = Field(pattern=PACKAGE_PATTERN)
+    versions: tuple[Annotated[str, Field(pattern=VERSION_PATTERN)], ...] = Field(
+        min_length=1
+    )
+    fixed_versions: tuple[Annotated[str, Field(pattern=VERSION_PATTERN)], ...] = ()
+
+
+class Advisory(PharosModel):
+    """One vulnerability, merged across OSV and GitHub advisories."""
+
+    vulnerability: Vulnerability
+    sources: tuple[Literal["osv", "ghsa"], ...] = Field(min_length=1)
+    references: tuple[HttpUrl, ...] = ()
+    affected: tuple[AffectedPackage, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _one_entry_per_package(self) -> "Advisory":
+        packages = [affected.package for affected in self.affected]
+        if len(set(packages)) != len(packages):
+            raise ValueError("an advisory lists each package once")
+        return self
+
+
+class AffectedList(PharosModel):
+    """Output of advisory ingestion (#6, `pharos advisories`).
+
+    Every affected version of the tracked projects. It is the input to ranking (#7),
+    which produces a WorkQueue, and to locating fix commits (#9).
+    """
+
+    schema_version: Literal[1] = 1
+    generated_at: AwareDatetime
+    sources: tuple[Literal["osv", "ghsa"], ...] = Field(min_length=1)
+    packages: tuple[ScannedPackage, ...] = Field(min_length=1)
+    advisories: tuple[Advisory, ...] = ()
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "AffectedList":
+        scanned = [package.package for package in self.packages]
+        if len(set(scanned)) != len(scanned):
+            raise ValueError("packages must be unique")
+        known = set(scanned)
+        ids = [advisory.vulnerability.id for advisory in self.advisories]
+        if len(set(ids)) != len(ids):
+            raise ValueError("vulnerability IDs must be unique")
+        for advisory in self.advisories:
+            for affected in advisory.affected:
+                if affected.package not in known:
+                    raise ValueError(
+                        f"{affected.package!r} is affected but not in packages"
+                    )
+        return self
+
+    def triples(self) -> Iterator[tuple[str, str, str]]:
+        """Yield every (package, version, vulnerability ID) the list names."""
+        for advisory in self.advisories:
+            for affected in advisory.affected:
+                for version in affected.versions:
+                    yield affected.package, version, advisory.vulnerability.id
+
+
 def pharos_version(base_version: str, n: int) -> str:
     """Return the n-th Pharos version of base_version, e.g. 2.17.1-pharos.1."""
     if n < 1:
@@ -240,4 +339,5 @@ MODELS: dict[str, type[BaseModel]] = {
     "signed-build": SignedBuild,
     "publication": Publication,
     "pipeline-state": PipelineState,
+    "affected-list": AffectedList,
 }

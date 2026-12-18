@@ -19,12 +19,16 @@ advisories + usage data
 ## 1. Select
 
 - Ingest advisories from [OSV](https://osv.dev) and the GitHub Advisory Database.
-- Match them against the versions of [tracked projects](../tracked-projects.yaml).
+- Match them against the versions of [tracked projects](../tracked-projects.yaml),
+  using the versions that Maven Central lists. `pharos advisories` does this
+  daily and writes the result as an `AffectedList`.
 - Rank candidates by how widely each vulnerable version is still used
   (download counts, dependents, SBOMs that users choose to share).
 - Prefer versions that upstream no longer patches.
 
-Output: `WorkQueue`, a ranked queue of work items (`(package, version line, vulnerability)`).
+Output: `AffectedList`, every affected `(package, version, vulnerability)` of the
+tracked projects. Ranking takes it as input and produces `WorkQueue`, a ranked
+queue of work items (`(package, version line, vulnerability)`).
 
 ## 2. Fix
 

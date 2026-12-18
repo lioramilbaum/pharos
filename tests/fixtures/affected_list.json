@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-18T03:17:00Z",
+  "sources": [
+    "osv",
+    "ghsa"
+  ],
+  "packages": [
+    {
+      "package": "com.fasterxml.jackson.core:jackson-databind",
+      "released_versions": 120
+    },
+    {
+      "package": "org.slf4j:slf4j-api",
+      "released_versions": 45
+    }
+  ],
+  "advisories": [
+    {
+      "vulnerability": {
+        "id": "CVE-2022-42003",
+        "aliases": [
+          "GHSA-jjjh-jjxp-wpff"
+        ]
+      },
+      "sources": [
+        "osv",
+        "ghsa"
+      ],
+      "references": [
+        "https://github.com/FasterXML/jackson-databind/issues/3590"
+      ],
+      "affected": [
+        {
+          "package": "com.fasterxml.jackson.core:jackson-databind",
+          "versions": [
+            "2.13.0",
+            "2.13.1",
+            "2.13.2",
+            "2.13.3"
+          ],
+          "fixed_versions": [
+            "2.13.4"
+          ]
+        }
+      ]
+    }
+  ]
+}
