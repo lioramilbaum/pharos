@@ -19,6 +19,7 @@ from pharos.advisories import (
     MAVEN_METADATA_URL,
     OSV_QUERY_URL,
     IngestError,
+    NotFoundError,
     Response,
     collect,
     load_tracked,
@@ -96,6 +97,7 @@ def ghsa_record(
     patched: str | None = None,
     withdrawn_at: str | None = None,
     references: tuple[str, ...] = (),
+    severity: str | None = None,
 ) -> dict[str, Any]:
     identifiers = [{"type": "GHSA", "value": ghsa_id}]
     if cve is not None:
@@ -103,6 +105,7 @@ def ghsa_record(
     return {
         "ghsa_id": ghsa_id,
         "cve_id": cve,
+        "severity": severity,
         "identifiers": identifiers,
         "references": list(references),
         "withdrawn_at": withdrawn_at,
@@ -1051,3 +1054,121 @@ def test_ecosystem_range_without_introduced_is_refused(
 
     with pytest.raises(IngestError, match="introduced"):
         run(upstream)
+
+
+def test_advisory_severity_is_the_highest_reported_by_ghsa() -> None:
+    upstream = FakeUpstream(
+        ghsa={
+            COORDS: {
+                None: (
+                    [
+                        ghsa_record(
+                            "GHSA-aaaa-bbbb-cccc",
+                            cve="CVE-2021-1000",
+                            severity="medium",
+                        ),
+                        ghsa_record(
+                            "GHSA-dddd-eeee-ffff",
+                            cve="CVE-2021-1000",
+                            severity="high",
+                        ),
+                    ],
+                    None,
+                )
+            }
+        },
+    )
+
+    result, _ = run(upstream)
+
+    assert by_id(result, "CVE-2021-1000").severity == "high"
+
+
+def test_unknown_or_missing_ghsa_severity_is_none() -> None:
+    upstream = FakeUpstream(
+        ghsa={
+            COORDS: {
+                None: (
+                    [
+                        ghsa_record(
+                            "GHSA-aaaa-bbbb-cccc",
+                            cve="CVE-2021-1000",
+                            severity="unknown",
+                        ),
+                        ghsa_record("GHSA-dddd-eeee-ffff", cve="CVE-2021-2000"),
+                    ],
+                    None,
+                )
+            }
+        },
+    )
+
+    result, _ = run(upstream)
+
+    assert by_id(result, "CVE-2021-1000").severity is None
+    assert by_id(result, "CVE-2021-2000").severity is None
+
+
+def test_osv_only_advisory_has_no_severity() -> None:
+    upstream = FakeUpstream(
+        osv={
+            COORDS: {
+                None: {
+                    "vulns": [
+                        osv_record(
+                            "CVE-2021-1000",
+                            affected=[
+                                osv_affected([{"introduced": "0"}, {"fixed": "2.0"}])
+                            ],
+                        )
+                    ]
+                }
+            }
+        },
+    )
+
+    result, _ = run(upstream)
+
+    assert by_id(result, "CVE-2021-1000").severity is None
+
+
+def test_unexpected_ghsa_severity_fails_without_echo() -> None:
+    upstream = FakeUpstream(
+        ghsa={
+            COORDS: {
+                None: (
+                    [
+                        ghsa_record(
+                            "GHSA-aaaa-bbbb-cccc",
+                            cve="CVE-2021-1000",
+                            severity="MARKER-SEVERITY",
+                        )
+                    ],
+                    None,
+                )
+            }
+        },
+    )
+
+    with pytest.raises(IngestError, match="unexpected severity") as excinfo:
+        run(upstream)
+    assert "MARKER" not in str(excinfo.value)
+
+
+def test_http_404_is_a_not_found_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    error = urllib.error.HTTPError(META_URL, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+    _install(monkeypatch, _FakeHttp([error]))
+
+    with pytest.raises(NotFoundError, match="HTTP 404"):
+        make_fetch(None)(META_URL, None)
+
+
+def test_http_400_is_not_a_not_found_error(
+    monkeypatch: pytest.MonkeyPatch, no_sleep: None
+) -> None:
+    error = urllib.error.HTTPError(META_URL, 400, "Bad Request", {}, None)  # type: ignore[arg-type]
+    _install(monkeypatch, _FakeHttp([error]))
+
+    with pytest.raises(IngestError) as excinfo:
+        make_fetch(None)(META_URL, None)
+    assert not isinstance(excinfo.value, NotFoundError)

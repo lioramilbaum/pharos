@@ -21,6 +21,9 @@ from pydantic import (
 
 PACKAGE_PATTERN = r"^[A-Za-z0-9_.\-]+:[A-Za-z0-9_.\-]+$"
 VERSION_PATTERN = r"^[0-9A-Za-z][0-9A-Za-z._+\-]{0,127}$"
+Severity = Literal["low", "medium", "high", "critical"]
+# Lowest first. Ranking and the advisory merge both compare severities with this.
+SEVERITY_ORDER: tuple[Severity, ...] = ("low", "medium", "high", "critical")
 
 
 class PharosModel(BaseModel):
@@ -66,7 +69,10 @@ class WorkItem(PharosModel):
 
     @model_validator(mode="after")
     def _base_version_on_line(self) -> "WorkItem":
-        if not self.base_version.startswith(self.version_line + "."):
+        # "2.4" is line "2.4" itself, and "31.1-jre" is line "31.1" with a suffix.
+        line = self.version_line
+        base = self.base_version
+        if not (base == line or base.startswith((line + ".", line + "-"))):
             raise ValueError(
                 f"base_version {self.base_version!r} is not on version line "
                 f"{self.version_line!r}"
@@ -87,6 +93,7 @@ class Candidate(PharosModel):
     rank: int = Field(ge=1)
     usage: int | None = Field(default=None, ge=0)
     upstream_maintained: bool
+    severity: Severity | None = None
 
 
 class WorkQueue(PharosModel):
@@ -95,6 +102,7 @@ class WorkQueue(PharosModel):
     schema_version: Literal[1] = 1
     generated_at: AwareDatetime
     sources: tuple[Literal["osv", "ghsa"], ...]
+    usage_retrieved_at: AwareDatetime | None = None
     items: tuple[Candidate, ...]
 
     @model_validator(mode="after")
@@ -210,6 +218,25 @@ class Publication(PharosModel):
     published_at: AwareDatetime
 
 
+class UsageSnapshot(PharosModel):
+    """Output of `pharos usage` (#7): dependent counts per package version.
+
+    A version missing from packages has no count. The snapshot is committed, so
+    ranking does not call the deps.dev dependents method, which is being retired.
+    """
+
+    schema_version: Literal[1] = 1
+    source: Literal["deps.dev"]
+    retrieved_at: AwareDatetime
+    packages: dict[
+        Annotated[str, Field(pattern=PACKAGE_PATTERN)],
+        dict[
+            Annotated[str, Field(pattern=VERSION_PATTERN)],
+            Annotated[int, Field(ge=0)],
+        ],
+    ]
+
+
 class PipelineState(BaseModel):
     """State of one work item moving through the per-item pipeline.
 
@@ -274,6 +301,7 @@ class Advisory(PharosModel):
 
     vulnerability: Vulnerability
     sources: tuple[Literal["osv", "ghsa"], ...] = Field(min_length=1)
+    severity: Severity | None = None
     references: tuple[HttpUrl, ...] = ()
     affected: tuple[AffectedPackage, ...] = Field(min_length=1)
 
@@ -340,4 +368,5 @@ MODELS: dict[str, type[BaseModel]] = {
     "publication": Publication,
     "pipeline-state": PipelineState,
     "affected-list": AffectedList,
+    "usage-snapshot": UsageSnapshot,
 }

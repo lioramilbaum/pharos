@@ -3,19 +3,27 @@
 - `schema` prints the JSON Schema of a model.
 - `validate` checks a JSON file against a model.
 - `advisories` ingests OSV, GHSA and Maven Central into an affected-list file (#6).
+- `usage` writes the deps.dev usage snapshot for the tracked projects (#7).
+- `rank` ranks an affected list by the usage snapshot into a work queue (#7).
 """
 
 import argparse
 import json
+import os
+import stat
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from pharos import __version__
-from pharos.advisories import IngestError, collect, load_tracked
-from pharos.models import MODELS
+from pharos.advisories import IngestError, collect, load_tracked, make_fetch
+from pharos.depsdev import fetch_usage, load_usage
+from pharos.models import MODELS, AffectedList
+from pharos.ranking import RankError
+from pharos.stages.selection import build_queue
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -44,12 +52,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     advisories.add_argument("--output", type=Path, required=True)
 
+    usage = commands.add_parser(
+        "usage", help="write the deps.dev usage snapshot for the tracked projects"
+    )
+    usage.add_argument("--projects", type=Path, default=Path("tracked-projects.yaml"))
+    usage.add_argument("--output", type=Path, required=True)
+
+    rank = commands.add_parser(
+        "rank", help="rank an affected-list file into a work-queue file"
+    )
+    rank.add_argument("--affected", type=Path, required=True)
+    rank.add_argument("--usage", type=Path, default=Path("usage-snapshot.json"))
+    rank.add_argument("--output", type=Path, required=True)
+
     args = parser.parse_args(argv)
     if args.command == "schema":
         print(json.dumps(MODELS[args.name].model_json_schema(), indent=2))
         return 0
     if args.command == "advisories":
         return _advisories(args.projects, args.output)
+    if args.command == "usage":
+        return _usage(args.projects, args.output)
+    if args.command == "rank":
+        return _rank(args.affected, args.usage, args.output)
 
     try:
         text = args.file.read_text(encoding="utf-8")
@@ -64,6 +89,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     print(f"{args.file}: valid {args.name}")
     return 0
+
+
+def _write_atomically(output: Path, text: str) -> None:
+    """Replace output with text, or leave output unchanged if the write fails.
+
+    Symlinks are resolved first, so the text goes to a temporary file beside the real
+    target, which is then renamed over it and the link survives. A special file, or a
+    target whose directory is not writable such as /dev/stdout, is written in place,
+    since no file can be created beside it. mkstemp creates files readable by the
+    owner only, so an existing target keeps its mode and a new file gets the default.
+    """
+    target = output.resolve()
+    if (output.exists() and not output.is_file()) or not os.access(
+        target.parent, os.W_OK
+    ):
+        output.write_text(text, encoding="utf-8")
+        return
+    if target.exists():
+        mode = stat.S_IMODE(target.stat().st_mode)
+    else:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    fd, temp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(temp_name, mode)
+        os.replace(temp_name, target)
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
 
 
 def _advisories(projects: Path, output: Path) -> int:
@@ -90,10 +147,70 @@ def _advisories(projects: Path, output: Path) -> int:
             file=sys.stderr,
         )
     try:
-        output.write_text(affected.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        _write_atomically(output, affected.model_dump_json(indent=2) + "\n")
     except OSError as exc:
-        print(f"pharos: cannot write {output}: {exc}", file=sys.stderr)
+        print(f"pharos: cannot write {output}: {exc.strerror or exc}", file=sys.stderr)
         return 1
     total = sum(1 for _ in affected.triples())
     print(f"{output}: {len(affected.advisories)} advisories, {total} affected versions")
+    return 0
+
+
+def _usage(projects: Path, output: Path) -> int:
+    """Write the usage snapshot only if every request succeeds. Return the exit code."""
+    try:
+        snapshot = fetch_usage(load_tracked(projects), make_fetch(None))
+    except IngestError as exc:
+        print(f"pharos: usage failed, nothing written: {exc}", file=sys.stderr)
+        return 1
+    for package, counts in snapshot.packages.items():
+        print(
+            f"{package}: {len(counts)} versions with a dependent count", file=sys.stderr
+        )
+    try:
+        _write_atomically(output, snapshot.model_dump_json(indent=2) + "\n")
+    except OSError as exc:
+        print(f"pharos: cannot write {output}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+    total = sum(len(counts) for counts in snapshot.packages.values())
+    print(f"{output}: {len(snapshot.packages)} packages, {total} dependent counts")
+    return 0
+
+
+def _rank(affected_path: Path, usage_path: Path, output: Path) -> int:
+    """Write the work queue only if ranking succeeds. Return the exit code."""
+
+    def warn(message: str) -> None:
+        print(f"pharos: warning: {message}", file=sys.stderr)
+
+    try:
+        text = affected_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"pharos: cannot read {affected_path}: {exc}", file=sys.stderr)
+        return 1
+    try:
+        affected = AffectedList.model_validate_json(text)
+    except ValidationError as exc:
+        print(f"{affected_path}: invalid affected-list", file=sys.stderr)
+        print(exc, file=sys.stderr)
+        return 1
+    try:
+        queue = build_queue(affected, load_usage(usage_path), warn=warn)
+    except (IngestError, RankError) as exc:
+        print(f"pharos: rank failed, nothing written: {exc}", file=sys.stderr)
+        return 1
+    for candidate in queue.items[:10]:
+        item = candidate.work_item
+        maintained = "maintained" if candidate.upstream_maintained else "unmaintained"
+        print(
+            f"{candidate.rank:>3}. {item.id} usage={candidate.usage} "
+            f"severity={candidate.severity or 'unknown'} {maintained}",
+            file=sys.stderr,
+        )
+    try:
+        _write_atomically(output, queue.model_dump_json(indent=2) + "\n")
+    except OSError as exc:
+        print(f"pharos: cannot write {output}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+    print(f"{output}: {len(queue.items)} work items")
     return 0

@@ -22,7 +22,9 @@
       },
       "rank": 1,
       "usage": 43630,
-      "upstream_maintained": false
+      "upstream_maintained": false,
+      "severity": "high"
     }
-  ]
+  ],
+  "usage_retrieved_at": "2026-12-18T03:00:00Z"
 }
