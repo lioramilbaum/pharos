@@ -36,8 +36,30 @@ uv run pharos validate signed-build build.json   # exit 0 if valid, 1 with error
 
 Model names are listed by `uv run pharos schema --help`: `work-item`,
 `work-queue`, `candidate-patch`, `review-decision`, `upstream-submission`,
-`signed-build`, `publication` and `pipeline-state`. Example inputs are in
-`tests/fixtures/`.
+`signed-build`, `publication`, `pipeline-state` and `affected-list`. Example
+inputs are in `tests/fixtures/`.
+
+## Ingesting advisories
+
+`pharos advisories` reads `tracked-projects.yaml`, asks OSV, the GitHub Advisory
+Database and Maven Central about each tracked package, and writes every affected
+`(package, version, vulnerability)` to a file that validates as `affected-list`:
+
+```sh
+uv run pharos advisories --output affected-list.json
+uv run pharos validate affected-list affected-list.json
+```
+
+- It is all or nothing. If a request fails or a response has an unexpected
+  shape, the command exits 1 and writes no file.
+- It prints the counts per package to stderr. It also prints a warning for each
+  advisory that only one source reports. A warning does not fail the run.
+- Set `GITHUB_TOKEN` to raise the GitHub API rate limit (60 requests an hour
+  without a token). The token is sent only to `api.github.com`. It is optional.
+- Advisory summaries and details are not stored, because they are untrusted text.
+
+`.github/workflows/advisories.yml` runs the command every day and uploads
+`affected-list.json` as a workflow artifact. A failed run uploads nothing.
 
 ## Tests
 
@@ -46,7 +68,11 @@ Model names are listed by `uv run pharos schema --help`: `work-item`,
   name a commit) are enforced.
 - `tests/test_pipeline.py` runs the per-item runner with fake stages. It checks
   that nothing reaches build and signing without an approved review.
-- `tests/test_cli.py` covers the `pharos` command.
+- `tests/test_maven.py` checks Maven version ordering and the OSV and GHSA range
+  rules against the examples in the Maven specification.
+- `tests/test_advisories.py` runs the merge and fetch logic against small fake
+  responses in the shape the real APIs return. No test uses the network.
+- `tests/test_cli.py` covers the `pharos` command, including `advisories`.
 
 Stage modules in `src/pharos/stages/` raise `NotImplementedError` until their
 issue is implemented. The error names the issue.
@@ -57,3 +83,7 @@ issue is implemented. The error names the issue.
 installs the locked dependencies with uv and runs `make install`, `make lint`,
 `make test` and `make build` on Ubuntu. Action versions are pinned to commit
 SHAs.
+
+`.github/workflows/advisories.yml` runs daily and on demand. It ingests
+advisories (see [Ingesting advisories](#ingesting-advisories)) and uploads the
+result. Only this workflow's ingest step receives `GITHUB_TOKEN`.
