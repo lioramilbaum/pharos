@@ -1,10 +1,21 @@
 import dataclasses
+import json
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
+from pharos.advisories import (
+    GHSA_URL,
+    MAVEN_METADATA_URL,
+    OSV_QUERY_URL,
+    IngestError,
+    Response,
+)
+from pharos.depsdev import DEPSDEV_PACKAGE_URL
 from pharos.models import (
     CandidatePatch,
     Publication,
@@ -143,7 +154,6 @@ def test_stub_stages_raise_not_implemented(load_json: LoadJson) -> None:
     build = SignedBuild.model_validate(load_json("signed-build"))
 
     calls: list[Callable[[], object]] = [
-        lambda: selection.run(Path("tracked-projects.yaml")),
         lambda: fix.run(item),
         lambda: review.run(item, patch),
         lambda: upstream.run(item, patch, decision),
@@ -210,3 +220,103 @@ def test_not_implemented_in_upstream_propagates(load_json: LoadJson) -> None:
         run_pipeline(fakes.item, stages)
     assert "build_sign" not in fakes.calls
     assert "publish" not in fakes.calls
+
+
+PROJECT = "org.example:demo"
+PROJECTS_YAML = """\
+ecosystem: maven
+projects:
+  - name: Demo
+    coordinates: org.example:demo
+    upstream: https://example.org/demo
+"""
+OSV_PAGE = {
+    "vulns": [
+        {
+            "id": "CVE-2021-1000",
+            "aliases": [],
+            "affected": [
+                {
+                    "package": {"ecosystem": "Maven", "name": PROJECT},
+                    "ranges": [
+                        {
+                            "type": "ECOSYSTEM",
+                            "events": [{"introduced": "0"}, {"fixed": "1.5"}],
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+}
+META_URL = MAVEN_METADATA_URL.format(group="org/example", artifact="demo")
+PACKAGE_URL = DEPSDEV_PACKAGE_URL.format(package=quote(PROJECT, safe=""))
+
+
+def _fake_network(url: str, body: bytes | None) -> Response:
+    """Answer every source from canned data. Any other URL fails the test."""
+    if url == OSV_QUERY_URL:
+        return Response(json.dumps(OSV_PAGE).encode())
+    if url.startswith(GHSA_URL):
+        return Response(b"[]")
+    if url == META_URL:
+        return Response(
+            b"<metadata><versioning><versions>"
+            b"<version>1.0</version><version>1.5</version><version>2.0</version>"
+            b"</versions></versioning></metadata>"
+        )
+    if url == PACKAGE_URL:
+        return Response(
+            json.dumps(
+                {
+                    "versions": [
+                        {
+                            "versionKey": {"version": "1.0"},
+                            "publishedAt": "2020-01-01T00:00:00Z",
+                        },
+                        {
+                            "versionKey": {"version": "1.5"},
+                            "publishedAt": "2020-06-01T00:00:00Z",
+                        },
+                        {
+                            "versionKey": {"version": "2.0"},
+                            "publishedAt": "2020-09-01T00:00:00Z",
+                        },
+                    ]
+                }
+            ).encode()
+        )
+    raise AssertionError(f"unexpected request to {url}")
+
+
+def test_select_run_ranks_from_a_fake_fetch(tmp_path: Path) -> None:
+    projects = tmp_path / "tracked-projects.yaml"
+    projects.write_text(PROJECTS_YAML, encoding="utf-8")
+    usage = tmp_path / "usage-snapshot.json"
+    usage.write_text(
+        json.dumps(
+            {
+                "source": "deps.dev",
+                "retrieved_at": "2026-12-18T03:00:00Z",
+                "packages": {PROJECT: {"1.0": 42, "1.5": 7}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    queue = selection.run(projects, usage=usage, fetch=_fake_network)
+
+    assert [candidate.work_item.id for candidate in queue.items] == [
+        "maven:org.example:demo@1.0:CVE-2021-1000"
+    ]
+    assert queue.items[0].usage == 42
+    assert queue.items[0].upstream_maintained is False
+    assert queue.usage_retrieved_at == datetime(2026, 12, 18, 3, tzinfo=UTC)
+
+
+def test_select_run_fails_without_a_usage_snapshot(tmp_path: Path) -> None:
+    projects = tmp_path / "tracked-projects.yaml"
+    projects.write_text(PROJECTS_YAML, encoding="utf-8")
+
+    with pytest.raises(IngestError, match="run pharos usage"):
+        selection.run(projects, usage=tmp_path / "missing.json", fetch=_fake_network)

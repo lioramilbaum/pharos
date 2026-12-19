@@ -39,3 +39,13 @@ jobs:
           name: affected-list
           path: affected-list.json
           if-no-files-found: error
+
+      # Runs after the upload, so a deps.dev outage does not lose the affected list.
+      - name: Rank candidates
+        run: uv run --locked pharos rank --affected affected-list.json --output work-queue.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: work-queue
+          path: work-queue.json
+          if-no-files-found: error

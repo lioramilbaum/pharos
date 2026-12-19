@@ -36,8 +36,8 @@ uv run pharos validate signed-build build.json   # exit 0 if valid, 1 with error
 
 Model names are listed by `uv run pharos schema --help`: `work-item`,
 `work-queue`, `candidate-patch`, `review-decision`, `upstream-submission`,
-`signed-build`, `publication`, `pipeline-state` and `affected-list`. Example
-inputs are in `tests/fixtures/`.
+`signed-build`, `publication`, `pipeline-state`, `affected-list` and
+`usage-snapshot`. Example inputs are in `tests/fixtures/`.
 
 ## Ingesting advisories
 
@@ -58,8 +58,36 @@ uv run pharos validate affected-list affected-list.json
   without a token). The token is sent only to `api.github.com`. It is optional.
 - Advisory summaries and details are not stored, because they are untrusted text.
 
-`.github/workflows/advisories.yml` runs the command every day and uploads
-`affected-list.json` as a workflow artifact. A failed run uploads nothing.
+## Ranking the work queue
+
+`pharos usage` writes `usage-snapshot.json`, the deps.dev dependent count of each
+released version of the tracked projects. A version deps.dev has no count for is
+left out. The file is committed. `pharos rank` ranks an affected list by it and
+writes a file that validates as `work-queue`. The rules are in
+[ADR 0002](decisions/0002-work-queue-ranking.md).
+
+```sh
+uv run pharos usage --output usage-snapshot.json             # calls deps.dev, about 4 minutes
+uv run pharos advisories --output affected-list.json
+uv run pharos rank --affected affected-list.json --output work-queue.json
+uv run pharos validate work-queue work-queue.json
+```
+
+- `pharos rank` makes no dependents request. It asks deps.dev only for release
+  dates, and Maven Central for versions.
+- Both commands are all or nothing. A failure exits 1 and writes no file.
+- `pharos usage` also fails if deps.dev gives counts for fewer than half of a
+  package's released versions, so that a partly retired method cannot produce a
+  misleading snapshot. The committed file is then left unchanged.
+- `pharos rank` prints the top ten items to stderr.
+- The usage method is announced as retired. deps.dev says it stops working on
+  2027-05-20. Refresh `usage-snapshot.json` before that date. After it, `pharos
+  usage` can no longer count versions, and packages added later have no counts.
+
+`.github/workflows/advisories.yml` runs the advisory ingestion every day and
+uploads `affected-list.json` as a workflow artifact. It then runs `pharos rank`
+and uploads `work-queue.json`. If ingestion fails, nothing is uploaded. If only
+ranking fails, `affected-list` is already uploaded and `work-queue` is not.
 
 ## Tests
 
@@ -72,7 +100,14 @@ uv run pharos validate affected-list affected-list.json
   rules against the examples in the Maven specification.
 - `tests/test_advisories.py` runs the merge and fetch logic against small fake
   responses in the shape the real APIs return. No test uses the network.
-- `tests/test_cli.py` covers the `pharos` command, including `advisories`.
+- `tests/test_ranking.py` covers each ranking rule: order, the maintained
+  boundary, the fixed newest release, usage sums, missing counts and dates, and
+  the base versions of lines such as `2.4` and `31.1-jre`.
+- `tests/test_depsdev.py` covers the deps.dev parsing, URL encoding, the rule
+  that a single 404 means no count and that all 404s fail, and malformed
+  responses.
+- `tests/test_cli.py` covers the `pharos` command, including `advisories`,
+  `usage` and `rank`.
 
 Stage modules in `src/pharos/stages/` raise `NotImplementedError` until their
 issue is implemented. The error names the issue.
@@ -85,5 +120,6 @@ installs the locked dependencies with uv and runs `make install`, `make lint`,
 SHAs.
 
 `.github/workflows/advisories.yml` runs daily and on demand. It ingests
-advisories (see [Ingesting advisories](#ingesting-advisories)) and uploads the
-result. Only this workflow's ingest step receives `GITHUB_TOKEN`.
+advisories (see [Ingesting advisories](#ingesting-advisories)), uploads the
+result, ranks it (see [Ranking the work queue](#ranking-the-work-queue)) and
+uploads the queue. Only this workflow's ingest step receives `GITHUB_TOKEN`.

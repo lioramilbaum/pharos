@@ -1,16 +1,22 @@
+import errno
 import importlib
 import importlib.metadata
 import json
+import shutil
+import stat
 import urllib.error
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from conftest import fixture_path
 
 import pharos
 from pharos import __version__, advisories
+from pharos.advisories import MAVEN_METADATA_URL, IngestError, NotFoundError, Response
 from pharos.cli import main
+from pharos.depsdev import DEPSDEV_DEPENDENTS_URL, DEPSDEV_PACKAGE_URL
 
 
 def test_schema_prints_json_schema(capsys: pytest.CaptureFixture[str]) -> None:
@@ -231,3 +237,390 @@ def test_advisories_malformed_id_exits_one_without_echoing_it(
     assert "unexpected ID" in err
     assert "MARKER" not in err
     assert not output.exists()
+
+
+JACKSON = "com.fasterxml.jackson.core:jackson-databind"
+
+
+def _metadata_url(coordinates: str) -> str:
+    group, artifact = coordinates.split(":")
+    return MAVEN_METADATA_URL.format(group=group.replace(".", "/"), artifact=artifact)
+
+
+def _listing(versions: tuple[str, ...]) -> bytes:
+    items = "".join(f"<version>{version}</version>" for version in versions)
+    return (
+        f"<metadata><versioning><versions>{items}</versions></versioning></metadata>"
+    ).encode()
+
+
+def _ranking_sources(
+    monkeypatch: pytest.MonkeyPatch, listed: dict[str, tuple[str, ...]]
+) -> None:
+    """Answer Maven Central and deps.dev package dates; no other request is allowed."""
+
+    def fetch(url: str, body: bytes | None) -> Response:
+        for coordinates, versions in listed.items():
+            if url == _metadata_url(coordinates):
+                return Response(_listing(versions))
+            if url == DEPSDEV_PACKAGE_URL.format(package=quote(coordinates, safe="")):
+                entries = [
+                    {
+                        "versionKey": {"version": version},
+                        "publishedAt": "2021-01-01T00:00:00Z",
+                    }
+                    for version in versions
+                ]
+                return Response(json.dumps({"versions": entries}).encode())
+        raise AssertionError(f"unexpected request to {url}")
+
+    monkeypatch.setattr("pharos.stages.selection.make_fetch", lambda token: fetch)
+
+
+def test_rank_writes_a_work_queue_that_validates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The fixed 2.13.4 is not listed, so the 2.13 line's base is an affected 2.13.3.
+    _ranking_sources(
+        monkeypatch,
+        {
+            JACKSON: ("2.13.0", "2.13.1", "2.13.2", "2.13.3"),
+            "org.slf4j:slf4j-api": ("1.7.36",),
+        },
+    )
+    usage = tmp_path / "usage-snapshot.json"
+    shutil.copy(fixture_path("usage-snapshot"), usage)
+    output = tmp_path / "work-queue.json"
+
+    assert (
+        main(
+            [
+                "rank",
+                "--affected",
+                str(fixture_path("affected-list")),
+                "--usage",
+                str(usage),
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+
+    assert main(["validate", "work-queue", str(output)]) == 0
+    written = json.loads(output.read_text(encoding="utf-8"))
+    assert written["items"][0]["work_item"]["base_version"] == "2.13.3"
+    assert written["items"][0]["usage"] == 10011
+    err = capsys.readouterr().err
+    assert f"{JACKSON}@2.13:CVE-2022-42003 usage=10011" in err
+
+
+def test_rank_failed_source_exits_one_and_writes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def down(url: str, body: bytes | None) -> Response:
+        raise IngestError(f"{url}: HTTP 503")
+
+    monkeypatch.setattr("pharos.stages.selection.make_fetch", lambda token: down)
+    usage = tmp_path / "usage-snapshot.json"
+    shutil.copy(fixture_path("usage-snapshot"), usage)
+    output = tmp_path / "work-queue.json"
+
+    assert (
+        main(
+            [
+                "rank",
+                "--affected",
+                str(fixture_path("affected-list")),
+                "--usage",
+                str(usage),
+                "--output",
+                str(output),
+            ]
+        )
+        == 1
+    )
+
+    assert not output.exists()
+    assert "nothing written" in capsys.readouterr().err
+
+
+def test_rank_with_missing_usage_file_exits_one_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    output = tmp_path / "work-queue.json"
+
+    assert (
+        main(
+            [
+                "rank",
+                "--affected",
+                str(fixture_path("affected-list")),
+                "--usage",
+                str(tmp_path / "missing.json"),
+                "--output",
+                str(output),
+            ]
+        )
+        == 1
+    )
+
+    assert not output.exists()
+    assert "run pharos usage" in capsys.readouterr().err
+
+
+def test_rank_rejects_an_invalid_affected_list(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    affected = tmp_path / "affected.json"
+    affected.write_text("{}", encoding="utf-8")
+    output = tmp_path / "work-queue.json"
+
+    assert main(["rank", "--affected", str(affected), "--output", str(output)]) == 1
+
+    assert not output.exists()
+    assert "invalid affected-list" in capsys.readouterr().err
+
+
+def _usage_sources(
+    monkeypatch: pytest.MonkeyPatch, dependents: dict[str, object]
+) -> None:
+    """Answer Maven Central and the deps.dev dependents method for org.example:demo."""
+    coordinates = "org.example:demo"
+
+    def fetch(url: str, body: bytes | None) -> Response:
+        if url == _metadata_url(coordinates):
+            return Response(_listing(("1.0", "1.5", "2.0")))
+        for version, value in dependents.items():
+            if url == DEPSDEV_DEPENDENTS_URL.format(
+                package=quote(coordinates, safe=""), version=quote(version, safe="")
+            ):
+                if isinstance(value, Exception):
+                    raise value
+                return Response(json.dumps(value).encode())
+        raise AssertionError(f"unexpected request to {url}")
+
+    monkeypatch.setattr("pharos.cli.make_fetch", lambda token: fetch)
+
+
+def test_usage_writes_a_snapshot_that_validates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    projects = tmp_path / "projects.yaml"
+    projects.write_text(PROJECTS, encoding="utf-8")
+    output = tmp_path / "usage-snapshot.json"
+    _usage_sources(
+        monkeypatch,
+        {
+            "1.0": {
+                "dependentCount": 5,
+                "directDependentCount": 1,
+                "indirectDependentCount": 4,
+            },
+            "1.5": NotFoundError("HTTP 404"),
+            "2.0": {
+                "dependentCount": 9,
+                "directDependentCount": 0,
+                "indirectDependentCount": 9,
+            },
+        },
+    )
+
+    assert main(["usage", "--projects", str(projects), "--output", str(output)]) == 0
+
+    assert "org.example:demo" in capsys.readouterr().err
+    assert main(["validate", "usage-snapshot", str(output)]) == 0
+    written = json.loads(output.read_text(encoding="utf-8"))
+    assert written["packages"] == {"org.example:demo": {"1.0": 5, "2.0": 9}}
+
+
+def test_usage_failure_exits_one_and_keeps_the_committed_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    projects = tmp_path / "projects.yaml"
+    projects.write_text(PROJECTS, encoding="utf-8")
+    output = tmp_path / "usage-snapshot.json"
+    output.write_text("committed", encoding="utf-8")
+    _usage_sources(
+        monkeypatch,
+        {
+            "1.0": IngestError("https://api.deps.dev: HTTP 410"),
+            "1.5": IngestError("https://api.deps.dev: HTTP 410"),
+            "2.0": IngestError("https://api.deps.dev: HTTP 410"),
+        },
+    )
+
+    assert main(["usage", "--projects", str(projects), "--output", str(output)]) == 1
+
+    assert output.read_text(encoding="utf-8") == "committed"
+    assert "nothing written" in capsys.readouterr().err
+
+
+def _rank_arguments(tmp_path: Path, output: Path) -> list[str]:
+    usage = tmp_path / "usage-snapshot.json"
+    shutil.copy(fixture_path("usage-snapshot"), usage)
+    return [
+        "rank",
+        "--affected",
+        str(fixture_path("affected-list")),
+        "--usage",
+        str(usage),
+        "--output",
+        str(output),
+    ]
+
+
+def test_failed_write_keeps_the_existing_output_and_leaves_no_temporary_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _ranking_sources(
+        monkeypatch,
+        {
+            JACKSON: ("2.13.0", "2.13.1", "2.13.2", "2.13.3"),
+            "org.slf4j:slf4j-api": ("1.7.36",),
+        },
+    )
+    output = tmp_path / "work-queue.json"
+    output.write_text("committed", encoding="utf-8")
+
+    def disk_full(source: str, target: str) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("pharos.cli.os.replace", disk_full)
+
+    assert main(_rank_arguments(tmp_path, output)) == 1
+
+    assert output.read_text(encoding="utf-8") == "committed"
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "usage-snapshot.json",
+        "work-queue.json",
+    ]
+    assert "cannot write" in capsys.readouterr().err
+
+
+def test_written_output_has_the_mode_of_a_new_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _ranking_sources(
+        monkeypatch,
+        {
+            JACKSON: ("2.13.0", "2.13.1", "2.13.2", "2.13.3"),
+            "org.slf4j:slf4j-api": ("1.7.36",),
+        },
+    )
+    output = tmp_path / "work-queue.json"
+    reference = tmp_path / "reference.txt"
+    reference.write_text("", encoding="utf-8")
+
+    assert main(_rank_arguments(tmp_path, output)) == 0
+
+    assert stat.S_IMODE(output.stat().st_mode) == stat.S_IMODE(reference.stat().st_mode)
+
+
+def test_symlinked_output_is_written_through_and_stays_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ranking_sources(
+        monkeypatch,
+        {
+            JACKSON: ("2.13.0", "2.13.1", "2.13.2", "2.13.3"),
+            "org.slf4j:slf4j-api": ("1.7.36",),
+        },
+    )
+    target = tmp_path / "queue-target.json"
+    target.write_text("committed", encoding="utf-8")
+    link = tmp_path / "work-queue.json"
+    link.symlink_to(target)
+
+    assert main(_rank_arguments(tmp_path, link)) == 0
+
+    assert link.is_symlink()
+    assert main(["validate", "work-queue", str(target)]) == 0
+
+
+def test_existing_output_keeps_its_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ranking_sources(
+        monkeypatch,
+        {
+            JACKSON: ("2.13.0", "2.13.1", "2.13.2", "2.13.3"),
+            "org.slf4j:slf4j-api": ("1.7.36",),
+        },
+    )
+    output = tmp_path / "work-queue.json"
+    output.write_text("committed", encoding="utf-8")
+    output.chmod(0o600)
+
+    assert main(_rank_arguments(tmp_path, output)) == 0
+
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+
+
+def test_bare_output_filename_is_written_in_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ranking_sources(
+        monkeypatch,
+        {
+            JACKSON: ("2.13.0", "2.13.1", "2.13.2", "2.13.3"),
+            "org.slf4j:slf4j-api": ("1.7.36",),
+        },
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert main(_rank_arguments(tmp_path, Path("work-queue.json"))) == 0
+
+    assert main(["validate", "work-queue", "work-queue.json"]) == 0
+
+
+def test_special_file_output_is_written_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ranking_sources(
+        monkeypatch,
+        {
+            JACKSON: ("2.13.0", "2.13.1", "2.13.2", "2.13.3"),
+            "org.slf4j:slf4j-api": ("1.7.36",),
+        },
+    )
+
+    assert main(_rank_arguments(tmp_path, Path("/dev/null"))) == 0
+
+    assert "/dev/null: 1 work items" in capsys.readouterr().out
+
+
+def test_write_error_names_the_given_path_not_the_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ranking_sources(
+        monkeypatch,
+        {
+            JACKSON: ("2.13.0", "2.13.1", "2.13.2", "2.13.3"),
+            "org.slf4j:slf4j-api": ("1.7.36",),
+        },
+    )
+    output = tmp_path / "work-queue.json"
+
+    def no_space(source: str, target: str) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device", source)
+
+    monkeypatch.setattr("pharos.cli.os.replace", no_space)
+
+    assert main(_rank_arguments(tmp_path, output)) == 1
+
+    err = capsys.readouterr().err
+    assert f"pharos: cannot write {output}: No space left on device" in err
+    assert "/.work-queue.json." not in err

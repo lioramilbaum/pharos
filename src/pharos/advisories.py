@@ -29,11 +29,13 @@ from pydantic import HttpUrl, TypeAdapter, ValidationError
 
 from pharos.maven import compare_versions, in_ghsa_range, in_osv_range, parse_metadata
 from pharos.models import (
+    SEVERITY_ORDER,
     VERSION_PATTERN,
     Advisory,
     AffectedList,
     AffectedPackage,
     ScannedPackage,
+    Severity,
     TrackedProjects,
     Vulnerability,
 )
@@ -62,6 +64,10 @@ NEXT_LINK = re.compile(r'<([^>]+)>;\s*rel="next"')
 
 class IngestError(Exception):
     """Ingestion failed. Nothing is written."""
+
+
+class NotFoundError(IngestError):
+    """The server answered 404. A caller may treat this as a missing record."""
 
 
 class Response(NamedTuple):
@@ -121,6 +127,7 @@ class _Claim(NamedTuple):
     references: tuple[str, ...]
     affected: frozenset[str]
     fixed: frozenset[str]
+    severity: Severity | None = None
 
 
 def _discard(message: str) -> None:
@@ -214,6 +221,8 @@ def _send(url: str, body: bytes | None, token: str | None) -> Response:
             raise _TransientError(
                 "HTTP 403 (rate limited)", _retry_after(exc.headers)
             ) from exc
+        if exc.code == 404:
+            raise NotFoundError(f"{url}: HTTP {exc.code}") from exc
         raise IngestError(f"{url}: HTTP {exc.code}") from exc
     except (OSError, http.client.HTTPException) as exc:
         raise _TransientError(type(exc).__name__) from exc
@@ -242,7 +251,7 @@ def collect(
     if fetch is None:
         fetch = make_fetch(os.environ.get("GITHUB_TOKEN") or None)
     released = {
-        project.coordinates: _released_versions(project.coordinates, fetch)
+        project.coordinates: released_versions(project.coordinates, fetch)
         for project in projects.projects
     }
     collector = _Collector(fetch)
@@ -280,7 +289,7 @@ def collect(
         raise IngestError(f"merged advisories are invalid: {_describe(exc)}") from exc
 
 
-def _released_versions(coordinates: str, fetch: Fetch) -> tuple[str, ...]:
+def released_versions(coordinates: str, fetch: Fetch) -> tuple[str, ...]:
     """Versions that Maven Central lists. A 404 means the coordinates are wrong."""
     group, artifact = coordinates.split(":")
     url = MAVEN_METADATA_URL.format(group=group.replace(".", "/"), artifact=artifact)
@@ -413,6 +422,7 @@ class _Collector:
     def _ghsa_claim(
         self, record: Mapping[str, Any], package: str, released: tuple[str, ...]
     ) -> _Claim | None:
+        severity = _ghsa_severity(record.get("severity"))
         ids = {_id(record.get("ghsa_id"), "GHSA")}
         if record.get("cve_id") is not None:
             ids.add(_id(record.get("cve_id"), "GHSA"))
@@ -446,6 +456,7 @@ class _Collector:
             references=self._references(record.get("references", []), "GHSA"),
             affected=frozenset(affected),
             fixed=frozenset(fixed),
+            severity=severity,
         )
 
     def _references(self, items: object, source: str) -> tuple[str, ...]:
@@ -495,11 +506,14 @@ def _advisory(members: Sequence[_Claim], packages: Sequence[str]) -> Advisory | 
     ids: set[str] = set()
     references: set[str] = set()
     sources: list[Literal["osv", "ghsa"]] = []
+    severities: list[Severity] = []
     for claim in members:
         ids.update(claim.ids)
         references.update(claim.references)
         if claim.source not in sources:
             sources.append(claim.source)
+        if claim.severity is not None:
+            severities.append(claim.severity)
     affected: list[AffectedPackage] = []
     for package in packages:
         versions: set[str] = set()
@@ -524,6 +538,7 @@ def _advisory(members: Sequence[_Claim], packages: Sequence[str]) -> Advisory | 
             id=canonical, aliases=tuple(sorted(ids - {canonical}))
         ),
         sources=tuple(sources),
+        severity=max(severities, key=SEVERITY_ORDER.index) if severities else None,
         references=tuple(sorted(references)),
         affected=tuple(affected),
     )
@@ -571,6 +586,17 @@ def _as_list(value: object, what: str) -> list[Any]:
     if not isinstance(value, list):
         raise IngestError(f"{what} has an unexpected shape")
     return value
+
+
+def _ghsa_severity(value: object) -> Severity | None:
+    """Map a GHSA severity to Severity. unknown or missing means no severity."""
+    if value is None or value == "unknown":
+        return None
+    for severity in SEVERITY_ORDER:
+        if value == severity:
+            return severity
+    # The message does not echo the value, for the same reason as _id.
+    raise IngestError("GHSA advisory has an unexpected severity")
 
 
 def _id(value: object, source: str) -> str:

@@ -6,3 +6,6 @@ See the LICENSE file for details.
 
 Fixes that Pharos publishes for third-party open source projects remain
 under the license of the project they apply to.
+
+usage-snapshot.json holds dependent counts from deps.dev (Open Source Insights),
+which are licensed under CC-BY 4.0. See https://deps.dev.

@@ -48,11 +48,13 @@ the pipeline's language.
 ### Layout
 
 - `src/pharos/`: the package. `models.py` holds the data contracts.
-  `stages/` holds one module per stage, each with a pure, typed `run(...)`
-  function. Until its issue lands, a stage raises `NotImplementedError` naming
-  that issue. `pipeline.py` runs the per-item stages sequentially; #22 replaces
-  it with a LangGraph `StateGraph` where each stage function is a node.
-  `cli.py` provides `pharos schema` and `pharos validate`.
+  `stages/` holds one module per stage, each with a typed `run(...)` function.
+  Until its issue lands, a stage raises `NotImplementedError` naming that issue.
+  `pipeline.py` runs the per-item stages sequentially; #22 replaces it with a
+  LangGraph `StateGraph` where each stage function is a node. `ranking.py` is the
+  pure ranking of stage 1, and `depsdev.py` holds the usage and release-date
+  sources. `cli.py` provides `pharos schema`, `pharos validate`,
+  `pharos advisories`, `pharos usage` and `pharos rank`.
 - `tests/`: pytest tests, with one valid JSON fixture per model in
   `tests/fixtures/`.
 - `Makefile`: the entry points used locally and in CI (`install`, `lint`,
@@ -89,7 +91,7 @@ Each stage's output is a pydantic model in `src/pharos/models.py`.
 
 | Stage | Model | Key fields | Consumed by |
 | --- | --- | --- | --- |
-| 1. Select (#6, #7) | `WorkQueue` | `items` ranked `Candidate`s, each with a `WorkItem` | Fix (#8) |
+| 1. Select (#6, #7) | `WorkQueue` | `items` ranked `Candidate`s, each with a `WorkItem`, `usage`, `upstream_maintained` and `severity` | Fix (#8) |
 | 2. Fix (#8 to #10) | `CandidatePatch` | `patch`, `regression_tests`, `upstream_fix_commits`, `gates` | Review (#11) |
 | 3. Review (#11) | `ReviewDecision` | `status`, `reviewers`, `approved_commit` | Send upstream (#16), Build and sign (#12) |
 | 4. Send upstream (#16) | `UpstreamSubmission` (or `PipelineState.upstream_error` if the stage raises) | `status` (`opened`, `merged`, `closed`, `not_possible`) | Recorded only; never blocks Publish |

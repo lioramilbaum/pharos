@@ -6,7 +6,9 @@ from pharos.maven import (
     compare_versions,
     in_ghsa_range,
     in_osv_range,
+    is_prerelease,
     parse_metadata,
+    version_line,
 )
 
 # Ascending, from Maven's ComparableVersion order and the spot checks in the plan.
@@ -186,3 +188,56 @@ def test_parse_metadata_rejects_malformed_xml() -> None:
 def test_osv_range_without_introduced_raises(events: list[dict[str, str]]) -> None:
     with pytest.raises(ValueError, match="introduced"):
         in_osv_range("1.0", events)
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "2.0-alpha1",
+        "2.0-beta9",
+        "2.0-m3",
+        "2.0.0-M1",
+        "2.0-rc1",
+        "2.0-RC2",
+        "2.0-cr1",
+        "2.9.0.pr1",
+        "3.0-SNAPSHOT",
+        "2.0.0-milestone-2",
+    ],
+)
+def test_prereleases_are_recognised(version: str) -> None:
+    assert is_prerelease(version)
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "5.3.39",
+        "2.4",
+        "31.1-jre",
+        "2.13.4.2",
+        "1.2.17",
+        "5.3.0.RELEASE",
+        "r03",
+        "20030203.000550",
+    ],
+)
+def test_releases_are_not_prereleases(version: str) -> None:
+    assert not is_prerelease(version)
+
+
+@pytest.mark.parametrize(
+    ("version", "line"),
+    [
+        ("5.3.39", "5.3"),
+        ("2.4", "2.4"),
+        ("31.1-jre", "31.1"),
+        ("2.13.4.2", "2.13"),
+        ("2.0-rc1", "2.0"),
+        ("1.10.0", "1.10"),
+        ("r03", None),
+        ("1", None),
+    ],
+)
+def test_version_line_is_major_minor(version: str, line: str | None) -> None:
+    assert version_line(version) == line

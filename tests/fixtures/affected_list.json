@@ -27,6 +27,7 @@
         "osv",
         "ghsa"
       ],
+      "severity": "high",
       "references": [
         "https://github.com/FasterXML/jackson-databind/issues/3590"
       ],

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "source": "deps.dev",
+  "retrieved_at": "2026-12-18T03:00:00Z",
+  "packages": {
+    "com.fasterxml.jackson.core:jackson-databind": {
+      "2.13.0": 2104,
+      "2.13.1": 1980,
+      "2.13.2": 3517,
+      "2.13.3": 2410,
+      "2.13.4": 1891
+    },
+    "org.slf4j:slf4j-api": {
+      "1.1.0": 12,
+      "1.1.0-RC1": 13,
+      "1.2": 220
+    }
+  }
+}

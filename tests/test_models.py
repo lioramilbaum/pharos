@@ -7,10 +7,12 @@ from pydantic import ValidationError
 
 from pharos.models import (
     MODELS,
+    AffectedList,
     CandidatePatch,
     ReviewDecision,
     SignedBuild,
     UpstreamSubmission,
+    UsageSnapshot,
     WorkItem,
     WorkQueue,
     pharos_version,
@@ -216,3 +218,81 @@ def test_pharos_version_rejects_zero() -> None:
 def test_every_model_has_a_fixture() -> None:
     for name in MODELS:
         assert fixture_path(name).is_file()
+
+
+@pytest.mark.parametrize(
+    ("version_line", "base_version"),
+    [("2.4", "2.4"), ("31.1", "31.1-jre"), ("2.13", "2.13.4.2")],
+)
+def test_base_version_on_bare_or_suffixed_line_accepted(
+    load_json: LoadJson, version_line: str, base_version: str
+) -> None:
+    data = load_json("work-item")
+    data["version_line"] = version_line
+    data["base_version"] = base_version
+    assert WorkItem.model_validate(data).base_version == base_version
+
+
+@pytest.mark.parametrize("base_version", ["2.1", "2.130.0", "31.10", "2.13x"])
+def test_base_version_not_on_line_still_rejected(
+    load_json: LoadJson, base_version: str
+) -> None:
+    data = load_json("work-item")
+    data["version_line"] = "2.13"
+    data["base_version"] = base_version
+    with pytest.raises(ValidationError):
+        WorkItem.model_validate(data)
+
+
+def test_unknown_severity_rejected_on_advisory(load_json: LoadJson) -> None:
+    data = load_json("affected-list")
+    data["advisories"][0]["severity"] = "unknown"
+    with pytest.raises(ValidationError):
+        AffectedList.model_validate(data)
+
+
+def test_unknown_severity_rejected_on_candidate(load_json: LoadJson) -> None:
+    data = load_json("work-queue")
+    data["items"][0]["severity"] = "severe"
+    with pytest.raises(ValidationError):
+        WorkQueue.model_validate(data)
+
+
+def test_missing_severity_is_none(load_json: LoadJson) -> None:
+    data = load_json("work-queue")
+    data["items"][0].pop("severity", None)
+    queue = WorkQueue.model_validate(data)
+    assert queue.items[0].severity is None
+
+
+def test_usage_snapshot_negative_count_rejected(load_json: LoadJson) -> None:
+    data = load_json("usage-snapshot")
+    package = next(iter(data["packages"]))
+    version = next(iter(data["packages"][package]))
+    data["packages"][package][version] = -1
+    with pytest.raises(ValidationError):
+        UsageSnapshot.model_validate(data)
+
+
+def test_usage_snapshot_other_source_rejected(load_json: LoadJson) -> None:
+    data = load_json("usage-snapshot")
+    data["source"] = "npm"
+    with pytest.raises(ValidationError):
+        UsageSnapshot.model_validate(data)
+
+
+def test_usage_snapshot_bad_package_name_rejected(load_json: LoadJson) -> None:
+    data = load_json("usage-snapshot")
+    data["packages"]["jackson-databind"] = data["packages"].pop(
+        "com.fasterxml.jackson.core:jackson-databind"
+    )
+    with pytest.raises(ValidationError):
+        UsageSnapshot.model_validate(data)
+
+
+def test_work_queue_without_usage_retrieved_at_still_valid(
+    load_json: LoadJson,
+) -> None:
+    data = load_json("work-queue")
+    data.pop("usage_retrieved_at", None)
+    assert WorkQueue.model_validate(data).usage_retrieved_at is None

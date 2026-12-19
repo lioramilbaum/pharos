@@ -22,8 +22,11 @@ advisories + usage data
 - Match them against the versions of [tracked projects](../tracked-projects.yaml),
   using the versions that Maven Central lists. `pharos advisories` does this
   daily and writes the result as an `AffectedList`.
-- Rank candidates by how widely each vulnerable version is still used
-  (download counts, dependents, SBOMs that users choose to share).
+- Rank candidates by how widely each vulnerable version line is still used: the
+  sum of [deps.dev](https://deps.dev) dependent counts over its affected
+  versions. The counts are committed as a snapshot (`pharos usage`). See
+  [ADR 0002](decisions/0002-work-queue-ranking.md) for the rules and the usage
+  source.
 - Prefer versions that upstream no longer patches.
 
 Output: `AffectedList`, every affected `(package, version, vulnerability)` of the

@@ -17,6 +17,11 @@ _ALIASES = {"ga": "", "final": "", "release": "", "cr": "rc"}
 _RELEASE_KEY = str(_QUALIFIERS.index(""))
 _OSV_EVENTS = ("introduced", "fixed", "last_affected")
 _GHSA_CLAUSE = re.compile(r"\s*(>=|<=|>|<|=)\s*(\S+)\s*")
+_PRERELEASE = re.compile(
+    r"[.\-](?:alpha|beta|milestone|m|rc|cr|pr|snapshot)[.\-]?\d*(?:[.\-].*)?$",
+    re.IGNORECASE,
+)
+_VERSION_LINE = re.compile(r"(\d+\.\d+)(?:[.\-].+)?")
 
 
 def _qualifier_key(value: str) -> str:
@@ -226,3 +231,17 @@ def parse_metadata(xml: str) -> tuple[str, ...]:
     if not versions or not all(versions):
         raise ValueError("maven metadata lists no usable versions")
     return versions
+
+
+def is_prerelease(version: str) -> bool:
+    """Whether version is an alpha, beta, milestone, release candidate or snapshot."""
+    return _PRERELEASE.search(version) is not None
+
+
+def version_line(version: str) -> str | None:
+    """Return the major.minor line of version, or None if it has no such line.
+
+    Guava's r03 style versions have no line.
+    """
+    match = _VERSION_LINE.fullmatch(version)
+    return match.group(1) if match else None
