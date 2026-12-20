@@ -2,12 +2,15 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from conftest import fixture_path
+import yaml
+from conftest import SPEC_PATH, fixture_path
 from pydantic import ValidationError
 
 from pharos.models import (
     MODELS,
     AffectedList,
+    BuildBaseline,
+    BuildSpec,
     CandidatePatch,
     ReviewDecision,
     SignedBuild,
@@ -296,3 +299,95 @@ def test_work_queue_without_usage_retrieved_at_still_valid(
     data = load_json("work-queue")
     data.pop("usage_retrieved_at", None)
     assert WorkQueue.model_validate(data).usage_retrieved_at is None
+
+
+def _spec_data() -> dict[str, Any]:
+    data: dict[str, Any] = yaml.safe_load(SPEC_PATH.read_text(encoding="utf-8"))
+    return data
+
+
+def test_committed_spec_validates() -> None:
+    assert BuildSpec.model_validate(_spec_data()).version == "5.3.39"
+
+
+def test_spec_image_must_be_pinned_by_digest() -> None:
+    data = _spec_data()
+    data["image"] = "bellsoft/liberica-openjdk-debian:8u422-6"
+    with pytest.raises(ValidationError):
+        BuildSpec.model_validate(data)
+
+
+def test_spec_artifact_path_must_stay_in_the_tree() -> None:
+    data = _spec_data()
+    data["artifact_path"] = "../outside.jar"
+    with pytest.raises(ValidationError, match=r"must not contain"):
+        BuildSpec.model_validate(data)
+
+
+def test_spec_task_must_not_look_like_an_option() -> None:
+    data = _spec_data()
+    data["test_tasks"] = ["--offline", "test"]
+    with pytest.raises(ValidationError):
+        BuildSpec.model_validate(data)
+
+
+def test_spec_pattern_must_compile() -> None:
+    data = _spec_data()
+    data["expected_differences"][0]["pattern"] = "Copyright (c"
+    with pytest.raises(ValidationError, match="does not compile"):
+        BuildSpec.model_validate(data)
+
+
+def test_spec_modules_must_be_sorted_and_unique() -> None:
+    data = _spec_data()
+    data["test_modules"] = ["spring-core", "spring-aop"]
+    with pytest.raises(ValidationError, match="sorted and unique"):
+        BuildSpec.model_validate(data)
+
+
+def test_spec_minimum_tests_must_be_positive() -> None:
+    data = _spec_data()
+    data["minimum_tests"] = 0
+    with pytest.raises(ValidationError):
+        BuildSpec.model_validate(data)
+
+
+def test_spec_repository_must_be_https() -> None:
+    data = _spec_data()
+    data["source_repository"] = "http://github.com/spring-projects/spring-framework"
+    with pytest.raises(ValidationError):
+        BuildSpec.model_validate(data)
+
+
+def test_build_baseline_matches_must_agree_with_differences(
+    load_json: LoadJson,
+) -> None:
+    data = load_json("build-baseline")
+    data["artifact"]["differences"][0]["expected"] = False
+    data["artifact"]["differences"][0]["reason"] = None
+    with pytest.raises(ValidationError, match="matches must be true"):
+        BuildBaseline.model_validate(data)
+
+
+def test_build_baseline_identical_must_agree_with_differences(
+    load_json: LoadJson,
+) -> None:
+    data = load_json("build-baseline")
+    data["artifact"]["identical"] = True
+    with pytest.raises(ValidationError, match="identical must be true"):
+        BuildBaseline.model_validate(data)
+
+
+def test_test_baseline_needs_two_runs(load_json: LoadJson) -> None:
+    data = load_json("build-baseline")
+    data["tests"]["runs"] = 1
+    with pytest.raises(ValidationError):
+        BuildBaseline.model_validate(data)
+
+
+def test_test_baseline_lists_must_not_overlap(load_json: LoadJson) -> None:
+    data = load_json("build-baseline")
+    name = data["tests"]["flaky"][0]
+    data["tests"]["failing"] = [name]
+    with pytest.raises(ValidationError, match="must not overlap"):
+        BuildBaseline.model_validate(data)

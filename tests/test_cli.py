@@ -17,6 +17,8 @@ from pharos import __version__, advisories
 from pharos.advisories import MAVEN_METADATA_URL, IngestError, NotFoundError, Response
 from pharos.cli import main
 from pharos.depsdev import DEPSDEV_DEPENDENTS_URL, DEPSDEV_PACKAGE_URL
+from pharos.models import BuildBaseline
+from pharos.toolchain import BuildError
 
 
 def test_schema_prints_json_schema(capsys: pytest.CaptureFixture[str]) -> None:
@@ -624,3 +626,75 @@ def test_write_error_names_the_given_path_not_the_temporary_file(
     err = capsys.readouterr().err
     assert f"pharos: cannot write {output}: No space left on device" in err
     assert "/.work-queue.json." not in err
+
+
+def _baseline_arguments(tmp_path: Path, output: Path, runs: str = "3") -> list[str]:
+    return [
+        "baseline",
+        "--spec",
+        str(tmp_path / "spec.yaml"),
+        "--work-dir",
+        str(tmp_path / "work"),
+        "--output",
+        str(output),
+        "--runs",
+        runs,
+    ]
+
+
+def test_baseline_writes_a_file_that_validates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    measured = BuildBaseline.model_validate_json(
+        fixture_path("build-baseline").read_text(encoding="utf-8")
+    )
+    monkeypatch.setattr("pharos.cli.build_baseline", lambda *args, **kwargs: measured)
+    output = tmp_path / "baseline.json"
+
+    assert main(_baseline_arguments(tmp_path, output)) == 0
+
+    assert main(["validate", "build-baseline", str(output)]) == 0
+    assert "matches: True" in capsys.readouterr().out
+
+
+def test_baseline_failure_exits_one_and_writes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
+        raise BuildError("the build did not produce the jar")
+
+    monkeypatch.setattr("pharos.cli.build_baseline", fail)
+    output = tmp_path / "baseline.json"
+    output.write_text("committed", encoding="utf-8")
+
+    assert main(_baseline_arguments(tmp_path, output)) == 1
+
+    assert output.read_text(encoding="utf-8") == "committed"
+    assert "nothing written" in capsys.readouterr().err
+
+
+def test_baseline_needs_at_least_two_runs(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(_baseline_arguments(tmp_path, tmp_path / "out.json", runs="1"))
+    assert excinfo.value.code == 2
+
+
+def test_baseline_checks_the_output_directory_before_building(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def must_not_build(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the build must not start")
+
+    monkeypatch.setattr("pharos.cli.build_baseline", must_not_build)
+    output = tmp_path / "missing" / "baseline.json"
+
+    assert main(_baseline_arguments(tmp_path, output)) == 1
+
+    assert not output.exists()
+    assert "nothing written" in capsys.readouterr().err

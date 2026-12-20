@@ -119,8 +119,8 @@ summed usage of 102,875 and an unmaintained line. Its severity is medium.
 | --- | --- |
 | Unpatched upstream | Verified: 5.3.39 is the newest 5.3 release on Maven Central (published 2024-08-14), and the public `5.3.x` branch ends that day. |
 | Public upstream fix | Verified: commit `23656aebc6c7d0f9faff1080981eb4d55eff296c`. The relevant change is `Locale.ROOT` in two `toLowerCase()` calls in `DataBinder.java`. Both unfixed calls are in the v5.3.39 source (lines 485 and 828). |
-| Buildable on paper | Verified: tag `v5.3.39` is commit `f1b128b88d734670b4e1842e9ecf41f5252c778d`. The build uses Gradle wrapper 7.5.1 and `.sdkmanrc` pins JDK 8.0.382. The published jar was built with 1.8.0_422. The licence is Apache-2.0. **Not built.** |
-| Reproducible | **Unproven.** Reproducible Central has no Spring Framework recipe. The jar also has wall-clock timestamps, so a bit-for-bit match is unlikely without normalisation. |
+| Buildable on paper | Verified: tag `v5.3.39` is commit `f1b128b88d734670b4e1842e9ecf41f5252c778d`. The build uses Gradle wrapper 7.5.1 and `.sdkmanrc` pins JDK 8.0.382. The published jar was built with 1.8.0_422. The licence is Apache-2.0. **Not built here.** The build and test baseline are specified in [ADR 0003](0003-build-baseline.md) and run in GitHub Actions. |
+| Reproducible | **Unproven.** Reproducible Central has no Spring Framework recipe. The jar also has wall-clock timestamps, so a bit-for-bit match is unlikely without normalisation. Reproducibility is for #12; see [ADR 0003](0003-build-baseline.md). |
 
 Inferred, not verified:
 

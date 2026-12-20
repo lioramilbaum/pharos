@@ -5,8 +5,10 @@ Every top-level stage output carries a schema_version. Large or binary outputs
 so no artifact or credential is embedded in a model or in PipelineState.
 """
 
+import re
 from collections.abc import Iterator
-from typing import Annotated, Any, Literal
+from pathlib import PurePosixPath
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
     AnyUrl,
@@ -16,6 +18,7 @@ from pydantic import (
     Field,
     HttpUrl,
     computed_field,
+    field_validator,
     model_validator,
 )
 
@@ -351,6 +354,195 @@ class AffectedList(PharosModel):
                     yield affected.package, version, advisory.vulnerability.id
 
 
+IMAGE_PATTERN = r"^.+@sha256:[0-9a-f]{64}$"
+HTTPS_PATTERN = r"^https://\S+$"
+TASK_PATTERN = r"^:?[A-Za-z][A-Za-z0-9:_\-]*$"
+
+
+class ExpectedDifference(PharosModel):
+    """A jar entry that may differ from the published one, and why.
+
+    pattern is removed from both sides before they are compared, so only that text
+    may differ. The rest of the entry must match.
+    """
+
+    path: str = Field(min_length=1)
+    pattern: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+    @field_validator("pattern")
+    @classmethod
+    def _compiles(cls, pattern: str) -> str:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(f"pattern does not compile: {exc}") from exc
+        return pattern
+
+
+class BuildSpec(PharosModel):
+    """One committed build spec (#8). Configuration, not a stage output.
+
+    Every value that reaches a container is pinned: the image by digest, the source by
+    commit and Gradle by hash. The task lists are checked so that no option can be
+    passed where a task is expected.
+    """
+
+    package: str = Field(pattern=PACKAGE_PATTERN)
+    version: str = Field(pattern=VERSION_PATTERN)
+    source_repository: str = Field(pattern=HTTPS_PATTERN)
+    source_tag: str = Field(pattern=r"^[0-9A-Za-z._\-]+$")
+    source_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    image: str = Field(pattern=IMAGE_PATTERN)
+    gradle_version: str = Field(pattern=VERSION_PATTERN)
+    gradle_url: str = Field(pattern=HTTPS_PATTERN)
+    gradle_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    prepare_tasks: tuple[Annotated[str, Field(pattern=TASK_PATTERN)], ...] = Field(
+        min_length=1
+    )
+    build_tasks: tuple[Annotated[str, Field(pattern=TASK_PATTERN)], ...] = Field(
+        min_length=1
+    )
+    test_tasks: tuple[Annotated[str, Field(pattern=TASK_PATTERN)], ...] = Field(
+        min_length=1
+    )
+    artifact_path: str = Field(min_length=1)
+    published_url: str = Field(pattern=HTTPS_PATTERN)
+    published_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expected_differences: tuple[ExpectedDifference, ...] = ()
+    # Every run must report exactly these modules, by the names read_results gives them,
+    # and at least minimum_tests cases. A run with less is partial, not a baseline.
+    test_modules: tuple[Annotated[str, Field(pattern=r"^[A-Za-z0-9._\-]+$")], ...] = (
+        Field(min_length=1)
+    )
+    minimum_tests: int = Field(gt=0)
+
+    @field_validator("artifact_path")
+    @classmethod
+    def _inside_the_tree(cls, path: str) -> str:
+        parsed = PurePosixPath(path)
+        if parsed.is_absolute() or ".." in parsed.parts:
+            raise ValueError("artifact_path must be relative and must not contain '..'")
+        return path
+
+    @model_validator(mode="after")
+    def _expected_paths_unique(self) -> "BuildSpec":
+        paths = [difference.path for difference in self.expected_differences]
+        if len(set(paths)) != len(paths):
+            raise ValueError("expected_differences must name each path once")
+        return self
+
+    @model_validator(mode="after")
+    def _modules_sorted_unique(self) -> "BuildSpec":
+        if list(self.test_modules) != sorted(set(self.test_modules)):
+            raise ValueError("test_modules must be sorted and unique")
+        return self
+
+
+class EntryDifference(PharosModel):
+    """One jar entry that differs between the build and Maven Central."""
+
+    path: str = Field(min_length=1)
+    kind: Literal["only_built", "only_published", "content"]
+    expected: bool
+    reason: str | None = None
+
+    @model_validator(mode="after")
+    def _expected_needs_reason(self) -> "EntryDifference":
+        if self.expected and (self.kind != "content" or self.reason is None):
+            raise ValueError("an expected difference is a content change with a reason")
+        return self
+
+
+class ArtifactComparison(PharosModel):
+    """The jar built from source, compared entry by entry with the published jar.
+
+    identical means every entry has the same name and content. Entry order and
+    timestamps are recorded but are not differences. matches means no difference
+    is unexpected.
+    """
+
+    built_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    published: ArtifactRef
+    entries: int = Field(ge=1)
+    identical: bool
+    same_entry_order: bool
+    same_timestamps: bool
+    differences: tuple[EntryDifference, ...] = ()
+    matches: bool
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ArtifactComparison":
+        if self.identical != (not self.differences):
+            raise ValueError(
+                "identical must be true exactly when there are no differences"
+            )
+        if self.matches != all(difference.expected for difference in self.differences):
+            raise ValueError(
+                "matches must be true exactly when no difference is unexpected"
+            )
+        return self
+
+
+class TestBaseline(PharosModel):
+    """The whole test suite, run several times.
+
+    A name is `module|class#name`. A name `module|class#*` stands for the tests of a
+    class whose names or total changed between runs. Each list is sorted and unique,
+    and the first three do not overlap.
+    """
+
+    __test__: ClassVar[bool] = False
+
+    runs: int = Field(ge=2)
+    tests_by_class: dict[
+        Annotated[str, Field(pattern=r"^[^|#]+\|[^|#]+$")],
+        Annotated[int, Field(ge=0)],
+    ]
+    failing: tuple[str, ...] = ()
+    flaky: tuple[str, ...] = ()
+    skipped: tuple[str, ...] = ()
+    unstable_names: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _sorted_and_disjoint(self) -> "TestBaseline":
+        lists = {
+            "failing": self.failing,
+            "flaky": self.flaky,
+            "skipped": self.skipped,
+            "unstable_names": self.unstable_names,
+        }
+        for name, values in lists.items():
+            if list(values) != sorted(set(values)):
+                raise ValueError(f"{name} must be sorted and unique")
+        seen: set[str] = set()
+        for values in (self.failing, self.flaky, self.skipped):
+            if seen & set(values):
+                raise ValueError("failing, flaky and skipped must not overlap")
+            seen |= set(values)
+        return self
+
+
+class BuildBaseline(PharosModel):
+    """Output of `pharos baseline` (#8): the unpatched upstream build and its tests.
+
+    platform is recorded because the jar and the tests are built and run on it.
+    """
+
+    schema_version: Literal[1] = 1
+    package: str = Field(pattern=PACKAGE_PATTERN)
+    version: str = Field(pattern=VERSION_PATTERN)
+    source_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    spec_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    image: str = Field(pattern=IMAGE_PATTERN)
+    platform: str = Field(pattern=r"^[a-z0-9]+/[a-z0-9]+$")
+    java_version: str = Field(min_length=1)
+    gradle_version: str = Field(pattern=VERSION_PATTERN)
+    generated_at: AwareDatetime
+    artifact: ArtifactComparison
+    tests: TestBaseline
+
+
 def pharos_version(base_version: str, n: int) -> str:
     """Return the n-th Pharos version of base_version, e.g. 2.17.1-pharos.1."""
     if n < 1:
@@ -369,4 +561,5 @@ MODELS: dict[str, type[BaseModel]] = {
     "pipeline-state": PipelineState,
     "affected-list": AffectedList,
     "usage-snapshot": UsageSnapshot,
+    "build-baseline": BuildBaseline,
 }

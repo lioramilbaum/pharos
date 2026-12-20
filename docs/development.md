@@ -36,8 +36,8 @@ uv run pharos validate signed-build build.json   # exit 0 if valid, 1 with error
 
 Model names are listed by `uv run pharos schema --help`: `work-item`,
 `work-queue`, `candidate-patch`, `review-decision`, `upstream-submission`,
-`signed-build`, `publication`, `pipeline-state`, `affected-list` and
-`usage-snapshot`. Example inputs are in `tests/fixtures/`.
+`signed-build`, `publication`, `pipeline-state`, `affected-list`,
+`usage-snapshot` and `build-baseline`. Example inputs are in `tests/fixtures/`.
 
 ## Ingesting advisories
 
@@ -89,8 +89,60 @@ uploads `affected-list.json` as a workflow artifact. It then runs `pharos rank`
 and uploads `work-queue.json`. If ingestion fails, nothing is uploaded. If only
 ranking fails, `affected-list` is already uploaded and `work-queue` is not.
 
+## Building the baseline of an old version
+
+`pharos baseline` builds one upstream version in pinned containers, runs its
+whole test suite several times, compares its jar with Maven Central, and writes a
+`BuildBaseline`. The build specs are in `toolchains/` and the baselines are in
+`baselines/`. The design and the measured result are in
+[ADR 0003](decisions/0003-build-baseline.md).
+
+The real baseline is built by `.github/workflows/baseline.yml`, on an
+`ubuntu-24.04` runner. It runs on a pull request that changes a spec or the code
+that runs it, and on demand with `workflow_dispatch`, which takes a `spec` path.
+The workflow uploads the baseline as the artifact `build-baseline` and the phase
+logs as `build-logs`. It commits nothing. A person downloads the JSON, copies it
+to `baselines/`, checks it with `pharos validate build-baseline`, and commits it
+with the spec.
+
+The local command is optional. Each spec must list `test_modules` and
+`minimum_tests`, which the run checks. To fill them for a new target, run the
+build once and read the module directories that hold `build/test-results/test`
+in a complete run's work directory, or copy them from its reports. Set
+`minimum_tests` a little below that run's case count. It needs:
+
+- Docker running, with at least 8 GB of memory for the Docker VM, since the
+  container is limited to 6 GB. Gradle runs with `--max-workers=3`, and that cap
+  is what keeps the build inside the limit. Leave the cap in place.
+- At least 8 GB of free disk. The work directory was 1.6 GB when a local run stopped
+  in the test phase. The peak disk use of a completed run was not recorded. Each run needs a new
+  work directory, because a non-empty one is refused.
+- Network access to GitHub, Gradle's download site, Maven Central and the
+  container registry.
+
+```sh
+uv run pharos baseline --spec toolchains/org.springframework/spring-context/5.3.39.yaml \
+  --work-dir build-work/spring-context-5.3.39 \
+  --output baselines/org.springframework/spring-context/5.3.39.json
+uv run pharos validate build-baseline baselines/org.springframework/spring-context/5.3.39.json
+```
+
+- The command exits 1 and writes nothing if the build or a test run fails. Test
+  failures and jar differences do not fail it: they are written to the baseline,
+  with a warning.
+- `build-work/` is ignored by git. It is kept, so the logs and reports stay.
+
 ## Tests
 
+- `tests/test_baseline.py` covers how test outcomes are classified over several
+  runs (failing, flaky, skipped, and unstable names), the DTD rule for reports,
+  and the jar comparison, including the expected year-only difference.
+- `tests/test_toolchain.py` checks the Gradle flags (no build cache, the worker
+  cap, offline builds and tests with no network), the pinned image, the source
+  commit check, the refused non-empty work directory, the timeout that kills the
+  named container, and the rules for failing and killed test runs. It also checks
+  that the committed baseline matches the committed spec. That check fails until
+  the baseline is committed.
 - `tests/test_models.py` checks that each fixture validates, round-trips through
   JSON, and that the rules on each model (for example, an approved review must
   name a commit) are enforced.

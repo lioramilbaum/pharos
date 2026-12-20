@@ -6,6 +6,13 @@ from typing import Any
 import pytest
 
 FIXTURES = Path(__file__).parent / "fixtures"
+REPO = Path(__file__).resolve().parents[1]
+SPEC_PATH = (
+    REPO / "toolchains" / "org.springframework" / "spring-context" / "5.3.39.yaml"
+)
+BASELINE_PATH = (
+    REPO / "baselines" / "org.springframework" / "spring-context" / "5.3.39.json"
+)
 
 
 def fixture_path(name: str) -> Path:

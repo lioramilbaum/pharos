@@ -5,6 +5,7 @@
 - `advisories` ingests OSV, GHSA and Maven Central into an affected-list file (#6).
 - `usage` writes the deps.dev usage snapshot for the tracked projects (#7).
 - `rank` ranks an affected list by the usage snapshot into a work queue (#7).
+- `baseline` builds and tests the pinned upstream version and compares its jar (#8).
 """
 
 import argparse
@@ -24,6 +25,7 @@ from pharos.depsdev import fetch_usage, load_usage
 from pharos.models import MODELS, AffectedList
 from pharos.ranking import RankError
 from pharos.stages.selection import build_queue
+from pharos.toolchain import BuildError, build_baseline
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -65,7 +67,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     rank.add_argument("--usage", type=Path, default=Path("usage-snapshot.json"))
     rank.add_argument("--output", type=Path, required=True)
 
+    baseline = commands.add_parser(
+        "baseline",
+        help="build and test the pinned upstream version, and compare its jar",
+    )
+    baseline.add_argument("--spec", type=Path, required=True)
+    baseline.add_argument("--work-dir", type=Path, required=True)
+    baseline.add_argument("--output", type=Path, required=True)
+    baseline.add_argument("--runs", type=int, default=3)
+
     args = parser.parse_args(argv)
+    if args.command == "baseline" and args.runs < 2:
+        parser.error("--runs must be at least 2")
     if args.command == "schema":
         print(json.dumps(MODELS[args.name].model_json_schema(), indent=2))
         return 0
@@ -75,6 +88,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _usage(args.projects, args.output)
     if args.command == "rank":
         return _rank(args.affected, args.usage, args.output)
+    if args.command == "baseline":
+        return _baseline(args.spec, args.work_dir, args.output, args.runs)
 
     try:
         text = args.file.read_text(encoding="utf-8")
@@ -213,4 +228,46 @@ def _rank(affected_path: Path, usage_path: Path, output: Path) -> int:
         print(f"pharos: cannot write {output}: {exc.strerror or exc}", file=sys.stderr)
         return 1
     print(f"{output}: {len(queue.items)} work items")
+    return 0
+
+
+def _baseline(spec: Path, work_dir: Path, output: Path, runs: int) -> int:
+    """Write the baseline only if the build and tests run. Return the exit code.
+
+    Test failures and jar differences are findings: they are written and warned about,
+    and the command still succeeds.
+    """
+    if not output.parent.is_dir():
+        print(f"pharos: cannot write {output}, nothing written", file=sys.stderr)
+        return 1
+    try:
+        result = build_baseline(spec, work_dir, runs, fetch=make_fetch(None))
+    except (BuildError, IngestError) as exc:
+        print(f"pharos: baseline failed, nothing written: {exc}", file=sys.stderr)
+        return 1
+    for difference in result.artifact.differences:
+        if not difference.expected:
+            print(
+                f"pharos: warning: unexpected {difference.kind} difference in "
+                f"{difference.path}",
+                file=sys.stderr,
+            )
+    tests = result.tests
+    if tests.failing:
+        print(f"pharos: warning: {len(tests.failing)} failing tests", file=sys.stderr)
+    if tests.flaky:
+        print(f"pharos: warning: {len(tests.flaky)} flaky tests", file=sys.stderr)
+    try:
+        _write_atomically(output, result.model_dump_json(indent=2) + "\n")
+    except OSError as exc:
+        print(f"pharos: cannot write {output}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+    total = sum(tests.tests_by_class.values())
+    print(
+        f"{output}: {result.artifact.entries} jar entries, "
+        f"{len(result.artifact.differences)} differences "
+        f"(matches: {result.artifact.matches}), {total} tests in "
+        f"{len(tests.tests_by_class)} classes, {len(tests.failing)} failing, "
+        f"{len(tests.flaky)} flaky, {len(tests.skipped)} skipped"
+    )
     return 0
