@@ -168,7 +168,7 @@ def test_stub_stages_raise_not_implemented(load_json: LoadJson) -> None:
 
 def test_stub_message_names_issue(load_json: LoadJson) -> None:
     item = WorkItem.model_validate(load_json("work-item"))
-    with pytest.raises(NotImplementedError, match="Implemented in #8"):
+    with pytest.raises(NotImplementedError, match="Implemented in #10"):
         fix.run(item)
 
 

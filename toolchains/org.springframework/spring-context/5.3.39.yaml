@@ -1,0 +1,53 @@
+# Build spec for org.springframework:spring-context 5.3.39, the first target (#8).
+# `pharos baseline --spec` reads it. Unit tests check this file's shape. The real run
+# checks the hashes: the source commit, the image digest, Gradle and the published jar.
+package: org.springframework:spring-context
+version: 5.3.39
+source_repository: https://github.com/spring-projects/spring-framework
+source_tag: v5.3.39
+source_commit: f1b128b88d734670b4e1842e9ecf41f5252c778d
+# Liberica JDK 8u422 (Debian 11). Upstream's release workflow uses Liberica 8, and the
+# published jar was built with JDK 1.8.0_422.
+image: bellsoft/liberica-openjdk-debian:8u422-6@sha256:a54cf76c4bf73332f2095dffeab7f88a8138c93909aa431ddeb688761a02959d
+gradle_version: 7.5.1
+gradle_url: https://services.gradle.org/distributions/gradle-7.5.1-bin.zip
+gradle_sha256: f6b8596b10cce501591e92f229816aa4046424f3b24d771751b06779d58c8ec4
+# The repository's Gradle wrapper is not run. Its jar would be a binary from the source.
+prepare_tasks: [":spring-context:jar", "testClasses", "pharosResolve"]
+build_tasks: [":spring-context:jar"]
+test_tasks: ["cleanTest", "test"]
+# The 21 modules with test reports in a complete trial run (23,568 cases, arm64, on the
+# development machine, 2026-12-19). A run that reports a different set is partial.
+test_modules:
+  - integration-tests
+  - spring-aop
+  - spring-aspects
+  - spring-beans
+  - spring-context
+  - spring-context-indexer
+  - spring-context-support
+  - spring-core
+  - spring-expression
+  - spring-jdbc
+  - spring-jms
+  - spring-messaging
+  - spring-orm
+  - spring-oxm
+  - spring-r2dbc
+  - spring-test
+  - spring-tx
+  - spring-web
+  - spring-webflux
+  - spring-webmvc
+  - spring-websocket
+# The complete trial run had 23,568 cases. The floor leaves room for amd64 differences.
+minimum_tests: 23000
+artifact_path: spring-context/build/libs/spring-context-5.3.39.jar
+published_url: https://repo1.maven.org/maven2/org/springframework/spring-context/5.3.39/spring-context-5.3.39.jar
+published_sha256: 9e644fc33bece9a9cb82538167a1b9640ae7b7d80252e893d89b8926a2f81633
+expected_differences:
+  - path: META-INF/notice.txt
+    pattern: 'Copyright \(c\) 2002-\d{4}'
+    reason: >-
+      gradle/spring-module.gradle writes the current year into the notice, so a
+      build made in another year differs in that year only.

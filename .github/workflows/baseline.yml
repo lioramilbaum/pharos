@@ -1,0 +1,86 @@
+name: Baseline
+
+# Builds and tests an unpatched upstream version in pinned containers (#8). It is slow,
+# so it runs only when a build spec or the code that runs it changes, and on demand. It
+# commits nothing: a person downloads the JSON and commits it, so the baseline is reviewed.
+
+on:
+  pull_request:
+    paths:
+      - "toolchains/**"
+      - "src/pharos/toolchain.py"
+      - "src/pharos/baseline.py"
+      - "src/pharos/models.py"
+      - ".github/workflows/baseline.yml"
+  workflow_dispatch:
+    inputs:
+      spec:
+        description: "Build spec to run, a path under toolchains/"
+        required: true
+        default: "toolchains/org.springframework/spring-context/5.3.39.yaml"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baseline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    # Above the phase limits in toolchain.py, which add up to 205 minutes, so Pharos
+    # stops a hung phase itself and the log upload still runs.
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          enable-cache: true
+
+      - run: make install
+
+      # The work directory was 1.6 GB when a run stopped in the test phase, and a
+      # completed run was not measured. Fail early rather than halfway through a build.
+      - name: Check disk space
+        run: |
+          free_gb=$(df -BG --output=avail . | tail -1 | tr -dc '0-9')
+          echo "free disk on the work volume: ${free_gb} GB"
+          if [ "$free_gb" -lt 8 ]; then
+            echo "need at least 8 GB free" >&2
+            exit 1
+          fi
+
+      # The spec comes from the input, so it goes through env and is quoted in the
+      # shell. Pull requests always build the Spring Framework 5.3.39 spec.
+      - name: Build and test the baseline
+        env:
+          SPEC: ${{ github.event_name == 'workflow_dispatch' && inputs.spec || 'toolchains/org.springframework/spring-context/5.3.39.yaml' }}
+        run: |
+          mkdir -p build-output
+          uv run --locked pharos baseline \
+            --spec "$SPEC" \
+            --work-dir build-work/baseline \
+            --output build-output/baseline.json
+
+      - name: Validate the baseline
+        run: uv run --locked pharos validate build-baseline build-output/baseline.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-baseline
+          path: build-output/baseline.json
+          if-no-files-found: error
+
+      # Uploaded even when the build fails, so the failing phase can be read.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: build-logs
+          path: build-work/baseline/logs/
+          if-no-files-found: warn

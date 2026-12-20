@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "package": "org.springframework:spring-context",
+  "version": "5.3.39",
+  "source_commit": "f1b128b88d734670b4e1842e9ecf41f5252c778d",
+  "spec_sha256": "3d1f0b7e8a2c4f5e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6",
+  "image": "bellsoft/liberica-openjdk-debian:8u422-6@sha256:a54cf76c4bf73332f2095dffeab7f88a8138c93909aa431ddeb688761a02959d",
+  "platform": "linux/arm64",
+  "java_version": "1.8.0_422",
+  "gradle_version": "7.5.1",
+  "generated_at": "2026-12-20T09:00:00Z",
+  "artifact": {
+    "built_sha256": "5c1e9f0a3b7d2e4f6a8c0b1d3e5f7a9c2b4d6e8f0a1c3e5b7d9f2a4c6e8b0d1f",
+    "published": {
+      "uri": "https://repo1.maven.org/maven2/org/springframework/spring-context/5.3.39/spring-context-5.3.39.jar",
+      "sha256": "9e644fc33bece9a9cb82538167a1b9640ae7b7d80252e893d89b8926a2f81633",
+      "media_type": "application/java-archive"
+    },
+    "entries": 3,
+    "identical": false,
+    "same_entry_order": true,
+    "same_timestamps": false,
+    "differences": [
+      {
+        "path": "META-INF/notice.txt",
+        "kind": "content",
+        "expected": true,
+        "reason": "The year in the notice comes from the build date."
+      }
+    ],
+    "matches": true
+  },
+  "tests": {
+    "runs": 3,
+    "tests_by_class": {
+      "spring-context|org.springframework.context.support.SimpleTests": 12,
+      "spring-context|org.springframework.scheduling.support.CronTriggerTests": 40
+    },
+    "failing": [],
+    "flaky": [
+      "spring-context|org.springframework.scheduling.support.CronTriggerTests#*"
+    ],
+    "skipped": [
+      "spring-context|org.springframework.context.support.SimpleTests#skippedCase"
+    ],
+    "unstable_names": [
+      "spring-context|org.springframework.scheduling.support.CronTriggerTests"
+    ]
+  }
+}

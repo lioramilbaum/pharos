@@ -43,6 +43,11 @@ queue of work items (`(package, version line, vulnerability)`).
   - pass a regression test that reproduces the vulnerability and fails without
     the fix.
 
+Before a patch is written, the unpatched upstream version is built and tested
+with its original toolchain, in pinned containers, on GitHub Actions. Its jar is
+compared with Maven Central, and its test results over several runs are recorded
+as a `BuildBaseline`. See [ADR 0003](decisions/0003-build-baseline.md).
+
 Output: `CandidatePatch`, a candidate patch with tests and an explanation.
 
 ## 3. Review
