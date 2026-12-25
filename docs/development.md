@@ -175,3 +175,8 @@ SHAs.
 advisories (see [Ingesting advisories](#ingesting-advisories)), uploads the
 result, ranks it (see [Ranking the work queue](#ranking-the-work-queue)) and
 uploads the queue. Only this workflow's ingest step receives `GITHUB_TOKEN`.
+
+## Tool versions
+
+`mise.toml` pins `uv` to the version CI uses. Run `mise install` in the
+repository to install it.
