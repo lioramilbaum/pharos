@@ -93,7 +93,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         text = args.file.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"pharos: cannot read {args.file}: {exc}", file=sys.stderr)
         return 1
     try:
@@ -200,7 +200,7 @@ def _rank(affected_path: Path, usage_path: Path, output: Path) -> int:
 
     try:
         text = affected_path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"pharos: cannot read {affected_path}: {exc}", file=sys.stderr)
         return 1
     try:
