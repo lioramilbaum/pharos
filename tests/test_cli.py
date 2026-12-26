@@ -68,6 +68,16 @@ def test_validate_reports_unreadable_file(
     assert "cannot read" in capsys.readouterr().err
 
 
+def test_validate_reports_file_that_is_not_utf8(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_bytes(b'{"a":"\xe9"}')
+
+    assert main(["validate", "build-baseline", str(bad)]) == 1
+    assert f"pharos: cannot read {bad}" in capsys.readouterr().err
+
+
 def test_unknown_model_name_exits_non_zero() -> None:
     with pytest.raises(SystemExit) as excinfo:
         main(["schema", "no-such-model"])
@@ -386,6 +396,19 @@ def test_rank_rejects_an_invalid_affected_list(
 
     assert not output.exists()
     assert "invalid affected-list" in capsys.readouterr().err
+
+
+def test_rank_reports_affected_list_that_is_not_utf8(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    affected = tmp_path / "bad.json"
+    affected.write_bytes(b'{"a":"\xe9"}')
+    output = tmp_path / "work-queue.json"
+
+    assert main(["rank", "--affected", str(affected), "--output", str(output)]) == 1
+
+    assert not output.exists()
+    assert f"pharos: cannot read {affected}" in capsys.readouterr().err
 
 
 def _usage_sources(
