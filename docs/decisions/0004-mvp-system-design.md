@@ -22,7 +22,8 @@ One CVE in one affected package: CVE-2024-38820 in
 `org.springframework:spring-context` 5.3.39 (see
 [ADR 0002](0002-work-queue-ranking.md)). Out of scope: a second CVE, any other
 package the same CVE affects (including `spring-web`), other ecosystems, Maven
-Central, and embargoed vulnerabilities (#21).
+Central, embargoed vulnerabilities (#21), and the AI agent that writes backports
+(#48).
 
 ### Flow
 
@@ -51,6 +52,7 @@ stage 6, after Build and sign (4) and Publish (5).
 | Version format (#3) | `<upstream version>.<N>-pharos`, for example `5.3.39.1-pharos` | See [Version format](#version-format). |
 | Orchestration (#22) | GitHub Actions jobs and a review pull request. LangGraph is left out of the MVP and can be added later. | One CVE does not need a hosted worker and a Postgres database. The pull request holds the state while a run waits for review. |
 | Where patches live (#11) | On a branch in a Pharos fork of the upstream repository | The upstream pull request needs a fork anyway. The fix is reviewed, built and sent upstream from one place. |
+| Backport (#10) | Spring's public fix, backported in the fork without the AI agent. The agent (#48) comes after the MVP | One CVE with a small public fix does not need an agent that iterates on patches. The build and test gates still apply, as CI in the fork. |
 | Regression test (#9) | One short test in Spring's own `DataBinderTests`, in the fork next to the fix, and part of the upstream pull request | The upstream suite passes on 5.3.39 although the vulnerability is there, so a new test is needed. General tooling that finds fix commits and checks tests is not needed for one CVE. |
 | Approval (#5, #11) | A bot account opens each fix's pull request. It merges only when CI is green and a maintainer has approved it | GitHub does not let authors approve their own pull requests, and GOVERNANCE.md requires a reviewer who did not write the fix. |
 | Provenance (#12) | GitHub artifact attestations, from a reusable workflow | It is built into GitHub Actions, where the builds run, and signs through Sigstore, so there are no signing keys to manage. [GitHub's documentation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) says attestations give SLSA Build Level 2, and that a reusable workflow can reach Level 3. |
@@ -91,6 +93,8 @@ fix, 5.3.41, as Enterprise Support only.
 
 ### The model API key
 
+This applies when the agent is built (#48), after the MVP.
+
 ADR 0001 says that the Fix agent runs with no credentials, but the agent must call
 a model. The key stays in the process that drives the agent. It is never passed
 into the containers that run upstream code.
@@ -102,6 +106,8 @@ into the containers that run upstream code.
 - The code does not follow the stage order yet. `run_pipeline()` calls Send upstream
   before Build and sign, and the docstrings use the old stage numbers. #16 changes
   both.
+- The Fix stage in `run_pipeline()` stays a stub in the MVP, because the backport is
+  made in the fork. #48 implements it.
 - If building or publishing fails, nothing is offered upstream until it is fixed.
 - Retiring a package (#46) needs a job that watches for the upstream release, and a
   way to mark a package as replaced.
