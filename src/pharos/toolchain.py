@@ -139,7 +139,7 @@ def load_spec(path: Path) -> BuildSpec:
     """Read and validate a build spec."""
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise BuildError(f"cannot read {path}: {exc}") from exc
     try:
         data = yaml.safe_load(text)
