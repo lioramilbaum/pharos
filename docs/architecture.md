@@ -4,7 +4,8 @@ Pharos is a pipeline that turns a known vulnerability in an unmaintained
 version into a signed, tested, published fix.
 
 The pipeline's code layout, where its jobs run and the data passed between stages
-are recorded in [ADR 0001](decisions/0001-pipeline-codebase.md).
+are recorded in [ADR 0001](decisions/0001-pipeline-codebase.md). The scope and design
+of the MVP are in [ADR 0004](decisions/0004-mvp-system-design.md).
 
 ```
 advisories + usage data
@@ -15,6 +16,10 @@ advisories + usage data
                                                                 ▼
                                                                 6. Publish
 ```
+
+The lasting home for a fix is the upstream project. The Pharos package is
+temporary: it is served until upstream merges the fix and releases a version that
+contains it.
 
 ## 1. Select
 
@@ -42,6 +47,9 @@ queue of work items (`(package, version line, vulnerability)`).
   - pass the project's own test suite,
   - pass a regression test that reproduces the vulnerability and fails without
     the fix.
+- The patch and its regression test live on a branch in a Pharos fork of the
+  upstream repository. The test is written in the project's own test suite, so
+  that it can go upstream with the fix.
 
 Before a patch is written, the unpatched upstream version is built and tested
 with its original toolchain, in pinned containers, on GitHub Actions. Its jar is
@@ -52,15 +60,17 @@ Output: `CandidatePatch`, a candidate patch with tests and an explanation.
 
 ## 3. Review
 
-- At least one human reviewer approves each patch before it ships.
+- A bot account opens a pull request in the Pharos fork, with the patch, the test
+  and an explanation.
+- At least one human reviewer approves each patch before it ships or goes upstream.
 - Reviewers check correctness, minimality and API/behavior compatibility.
 
 Output: `ReviewDecision`, the decision and the approved commit.
 
 ## 4. Send upstream
 
-- Pharos opens a pull request with each fix on the upstream project and tracks
-  it until it is merged or closed, recording whether the fix was accepted.
+- Pharos opens a pull request with the approved commit on the upstream project and
+  tracks it until it is merged or closed, recording whether the fix was accepted.
 - Publishing does not wait for the outcome. If upstream cannot accept a pull
   request (for example, an archived repository such as Log4j 1.x), Pharos
   records that and still publishes.
@@ -81,7 +91,8 @@ vulnerabilities.
 ## 5. Build and sign
 
 - Reproducible builds, aiming for [SLSA](https://slsa.dev) Build Level 3.
-- Artifacts signed with [Sigstore](https://www.sigstore.dev).
+- Artifacts signed with [Sigstore](https://www.sigstore.dev), with provenance from
+  GitHub artifact attestations.
 - Each artifact ships with an SBOM and a VEX statement describing which
   vulnerabilities it fixes.
 
@@ -90,14 +101,22 @@ Output: `SignedBuild`, the signed artifacts with their SBOM, VEX and provenance.
 ## 6. Publish
 
 - Patched artifacts go to Pharos package repositories (Maven first), under the
-  original coordinates with a marked version, for example `2.17.1-pharos.1`.
+  original coordinates with a marked version, `<upstream version>.<N>-pharos`, for
+  example `5.3.39.1-pharos`. The Maven repository is a static HTTPS site that needs
+  no credentials.
 - Pharos publishes OSV advisories whose fixed versions point at these
   artifacts, intended for tools that consume OSV data (Renovate, OSV-Scanner).
+- A package retires once upstream has merged the fix and publicly released a
+  version that contains it. Pharos marks the package as replaced and leaves its
+  files available. If upstream never releases the fix, Pharos keeps serving the
+  package.
 
 Output: `Publication`, recording the published version and its advisory.
 
-Open question: how each ecosystem's version ordering treats the `-pharos.N`
-suffix. This must be tested per ecosystem before publishing.
+Open question: how other tools treat the version format. Maven and Gradle rank
+`5.3.39.1-pharos` above `5.3.39` and below `5.3.40`. Version ranges, Renovate and
+OSV-Scanner must still be tested before publishing (#3), and so must each further
+ecosystem.
 
 Open question: Renovate's OSV-based alerts come from the OSV.dev database (the
 experimental, opt-in osvVulnerabilityAlerts option, direct dependencies only),

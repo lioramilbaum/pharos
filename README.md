@@ -27,7 +27,7 @@ and publishes them openly:
 5. **Builds and signs** each artifact reproducibly (SLSA), with Sigstore
    signatures, an SBOM and a VEX statement.
 6. **Publishes** patched artifacts to public package repositories with clearly
-   marked versions (for example `2.17.1-pharos.1`), plus OSV advisories intended
+   marked versions (for example `5.3.39.1-pharos`), plus OSV advisories intended
    for OSV-based tools such as Renovate and OSV-Scanner.
 
 See [docs/architecture.md](docs/architecture.md) for details.
@@ -39,7 +39,7 @@ See [docs/architecture.md](docs/architecture.md) for details.
 - **Upstream first.** Fixes are offered to the original project as pull
   requests, and Pharos does not wait for upstream to accept them before
   publishing. Pharos is a bridge for versions upstream no longer maintains, not
-  a fork.
+  a fork: its package is replaced once upstream releases the fix.
 - **Verifiable.** Every artifact can be rebuilt and its signature checked, so you
   do not have to take our word for it.
 - **Respectful of maintainers.** No unreviewed, AI-generated reports or patches
