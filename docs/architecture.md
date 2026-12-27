@@ -11,10 +11,10 @@ of the MVP are in [ADR 0004](decisions/0004-mvp-system-design.md).
 advisories + usage data
         │
         ▼
- 1. Select ──► 2. Fix ──► 3. Review ──► 4. Send upstream ──► 5. Build & sign
+ 1. Select ──► 2. Fix ──► 3. Review ──► 4. Build & sign ──► 5. Publish
                                                                 │
                                                                 ▼
-                                                                6. Publish
+                                                         6. Send upstream
 ```
 
 The lasting home for a fix is the upstream project. The Pharos package is
@@ -63,32 +63,13 @@ Output: `CandidatePatch`, a candidate patch with tests and an explanation.
 - A bot account opens a pull request in the Pharos fork, with the patch, the test
   and an explanation.
 - At least one human reviewer approves each patch before it ships or goes upstream.
+- The pull request merges only when its CI is green and a reviewer has approved it.
+  The merged commit is the one that is built.
 - Reviewers check correctness, minimality and API/behavior compatibility.
 
 Output: `ReviewDecision`, the decision and the approved commit.
 
-## 4. Send upstream
-
-- Pharos opens a pull request with the approved commit on the upstream project and
-  tracks it until it is merged or closed, recording whether the fix was accepted.
-- Publishing does not wait for the outcome. If upstream cannot accept a pull
-  request (for example, an archived repository such as Log4j 1.x), Pharos
-  records that and still publishes.
-- Building, signing and publishing (stages 5 and 6) come after this step.
-  [GOVERNANCE.md](../GOVERNANCE.md) rule 1 requires the pull request before a
-  fix is published, where upstream can accept one; Pharos opens it before
-  building and signing release artifacts.
-
-Output: `UpstreamSubmission`, recording the pull request's status.
-
-Open question: how embargoed vulnerabilities are handled, including how they are
-reported upstream and how their fixes are built and signed without exposing
-them (signing with the public Sigstore instance writes to a public log by
-default). Pharos follows upstream embargo dates; until embargo handling is
-defined (including in the MVP), it works only on publicly disclosed
-vulnerabilities.
-
-## 5. Build and sign
+## 4. Build and sign
 
 - Reproducible builds, aiming for [SLSA](https://slsa.dev) Build Level 3.
 - Artifacts signed with [Sigstore](https://www.sigstore.dev), with provenance from
@@ -98,7 +79,7 @@ vulnerabilities.
 
 Output: `SignedBuild`, the signed artifacts with their SBOM, VEX and provenance.
 
-## 6. Publish
+## 5. Publish
 
 - Patched artifacts go to Pharos package repositories (Maven first), under the
   original coordinates with a marked version, `<upstream version>.<N>-pharos`, for
@@ -126,6 +107,24 @@ or if a self-hosted Renovate is pointed at a database mirror that includes them.
 It is not yet verified that OSV-Scanner picks up Pharos advisories either. Both
 must be tested before the docs claim that Renovate or OSV-Scanner suggests
 Pharos fixes.
+
+## 6. Send upstream
+
+- Once the package is in the Pharos repository, Pharos opens a pull request with the
+  same fix and test on the upstream project. It tracks the pull request until it is
+  merged or closed, recording whether the fix was accepted.
+- The outcome does not affect the published package. If upstream cannot accept a
+  pull request (for example, an archived repository such as Log4j 1.x), Pharos
+  records that and keeps the package available.
+
+Output: `UpstreamSubmission`, recording the pull request's status.
+
+Open question: how embargoed vulnerabilities are handled, including how they are
+reported upstream and how their fixes are built and signed without exposing
+them (signing with the public Sigstore instance writes to a public log by
+default). Pharos follows upstream embargo dates; until embargo handling is
+defined (including in the MVP), it works only on publicly disclosed
+vulnerabilities.
 
 ## Prior art to build on
 

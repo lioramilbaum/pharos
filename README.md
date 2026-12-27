@@ -21,14 +21,14 @@ and publishes them openly:
 2. **Writes the fix**, with AI-assisted backporting, then builds it and runs the
    project's own tests plus a test that reproduces the vulnerability.
 3. **Reviews** every patch by a human before it ships.
-4. **Sends fixes upstream** as pull requests and tracks them until they are
-   merged or closed, so the original project can adopt them, without delaying
-   publication.
-5. **Builds and signs** each artifact reproducibly (SLSA), with Sigstore
+4. **Builds and signs** each artifact reproducibly (SLSA), with Sigstore
    signatures, an SBOM and a VEX statement.
-6. **Publishes** patched artifacts to public package repositories with clearly
+5. **Publishes** patched artifacts to public package repositories with clearly
    marked versions (for example `5.3.39.1-pharos`), plus OSV advisories intended
    for OSV-based tools such as Renovate and OSV-Scanner.
+6. **Sends fixes upstream** as pull requests once the package is published, and
+   tracks them until they are merged or closed, so the original project can adopt
+   them.
 
 See [docs/architecture.md](docs/architecture.md) for details.
 

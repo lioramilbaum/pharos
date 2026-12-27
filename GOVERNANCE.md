@@ -33,14 +33,14 @@ foundation.
 
 ## Rules for fixes
 
-1. **Upstream first.** Before a fix is published, Pharos opens a pull request on
-   the upstream project and tracks it until it is merged or closed. Publishing
-   does not wait for the outcome. If upstream cannot accept a pull request,
-   Pharos records that and still publishes. The Pharos package is temporary: once
-   upstream has merged the fix and publicly released it, the package is marked as
-   replaced, and its files stay available. Pharos follows upstream embargo
-   dates; until embargo handling is defined, it works only on publicly
-   disclosed vulnerabilities.
+1. **Upstream first.** Every fix is offered upstream. Once the Pharos package
+   is published, Pharos opens a pull request on the upstream project and tracks
+   it until it is merged or closed. If upstream cannot accept a pull request,
+   Pharos records that and keeps the package available. The Pharos package is
+   temporary: once upstream has merged the fix and publicly released it, the
+   package is marked as replaced, and its files stay available. Pharos follows
+   upstream embargo dates; until embargo handling is defined, it works only on
+   publicly disclosed vulnerabilities.
 2. **Public by default.** Once disclosure allows, every fix, its tests and its
    build provenance are published openly. There is no paid early access.
 3. **Human review.** No fix ships without human review, whatever tools produced it.
