@@ -1,8 +1,8 @@
 # 0004. System design for the MVP
 
 - Status: Accepted
-- Amends: [ADR 0001](0001-pipeline-codebase.md) (orchestration, provenance tool
-  and version format)
+- Amends: [ADR 0001](0001-pipeline-codebase.md) (orchestration, provenance tool,
+  version format and stage order)
 
 ## Context
 
@@ -27,17 +27,22 @@ Central, and embargoed vulnerabilities (#21).
 ### Flow
 
 ```
-                     approved commit
- Fix ──► Review ──┬──────────────────► Build & sign ──► temporary store
-                  │                                          ▲
-                  │                                          │ retires the package
-                  └──► upstream pull request ──► merge ──► upstream release
+ Fix ──► Review in the fork ──► Build & sign ──► temporary store ◄── retires ──┐
+                                                       │                       │
+                                                       ▼                       │
+                                             upstream pull request ──► upstream release
 ```
 
-The lasting home for a fix is the upstream project. Pharos opens a pull request
-there, and serves its own signed package from a temporary store in the meantime.
-The store does not wait for upstream, as [GOVERNANCE.md](../../GOVERNANCE.md)
-rule 1 requires.
+1. The fix and its test are reviewed in a pull request in the Pharos fork. It
+   merges only when CI is green and a maintainer has approved it.
+2. The merged commit is built, signed and loaded into the Pharos store.
+3. Only then does Pharos open the pull request in the upstream repository, with the
+   same fix and test.
+
+The lasting home for a fix is the upstream project. The Pharos package serves users
+until upstream releases the fix. This order replaces the one settled in #2, where
+the upstream pull request came before building and publishing. Send upstream becomes
+stage 6, after Build and sign (4) and Publish (5).
 
 ### Choices
 
@@ -45,11 +50,11 @@ rule 1 requires.
 | --- | --- | --- |
 | Version format (#3) | `<upstream version>.<N>-pharos`, for example `5.3.39.1-pharos` | See [Version format](#version-format). |
 | Orchestration (#22) | GitHub Actions jobs and a review pull request. LangGraph is left out of the MVP and can be added later. | One CVE does not need a hosted worker and a Postgres database. The pull request holds the state while a run waits for review. |
-| Where patches live (#11) | On a branch in a Pharos fork of the upstream repository | The upstream pull request needs a fork anyway. The commit that is reviewed, built and sent upstream is then the same one. |
+| Where patches live (#11) | On a branch in a Pharos fork of the upstream repository | The upstream pull request needs a fork anyway. The fix is reviewed, built and sent upstream from one place. |
 | Regression test (#9) | One short test in Spring's own `DataBinderTests`, in the fork next to the fix, and part of the upstream pull request | The upstream suite passes on 5.3.39 although the vulnerability is there, so a new test is needed. General tooling that finds fix commits and checks tests is not needed for one CVE. |
-| Approval (#5, #11) | A bot account opens each fix's pull request, and a maintainer approves it before release | GitHub does not let authors approve their own pull requests, and GOVERNANCE.md requires a reviewer who did not write the fix. |
+| Approval (#5, #11) | A bot account opens each fix's pull request. It merges only when CI is green and a maintainer has approved it | GitHub does not let authors approve their own pull requests, and GOVERNANCE.md requires a reviewer who did not write the fix. |
 | Provenance (#12) | GitHub artifact attestations, from a reusable workflow | It is built into GitHub Actions, where the builds run, and signs through Sigstore, so there are no signing keys to manage. [GitHub's documentation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) says attestations give SLSA Build Level 2, and that a reusable workflow can reach Level 3. |
-| Package store (#14) | A static HTTPS site on a domain the project owns | GitHub Packages [needs an access token even for public packages](https://docs.github.com/en/enterprise-server@latest/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry). Owning the domain lets the host change later. |
+| Package store (#14) | A static HTTPS site on a domain the project's owner controls. Planned address: `https://pharos.lioramilbaum.com` | GitHub Packages [needs an access token even for public packages](https://docs.github.com/en/enterprise-server@latest/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry). Owning the domain lets the host change later. |
 
 ### Version format
 
@@ -94,9 +99,15 @@ into the containers that run upstream code.
 
 - The code does not follow the version format yet. `pharos_version()`, the models
   and their fixtures still use `-pharos.N` until #3 changes them.
-- No issue covers retiring a package yet. It needs a job that watches for the
-  upstream release, and a way to mark a package as replaced.
-- The domain for the store must be chosen before #14 is built.
+- The code does not follow the stage order yet. `run_pipeline()` calls Send upstream
+  before Build and sign, and the docstrings use the old stage numbers. #16 changes
+  both.
+- If building or publishing fails, nothing is offered upstream until it is fixed.
+- Retiring a package (#46) needs a job that watches for the upstream release, and a
+  way to mark a package as replaced.
+- The store's planned address is `pharos.lioramilbaum.com`. Nothing is set up there
+  yet; #14 does that. Users put the address in their build settings, so it should
+  not change after the first release.
 - Scanners may keep flagging the fixed jar. The public advisory lists every
   version up to 5.3.40 as affected, and a Pharos advisory cannot change that entry.
   Clearing it depends on tools that read the VEX statement (#13).
@@ -108,7 +119,7 @@ into the containers that run upstream code.
 ## Rejected alternatives
 
 - **Patch files in this repository.** The upstream pull request would still need a
-  fork, so the reviewed commit and the submitted commit would differ.
+  fork, so the fix would live in two places.
 - **`slsa-github-generator`,** named in ADR 0001. GitHub artifact attestations
   need no extra tool.
 - **Switching to a CVE that upstream still accepts fixes for.** The maintainer

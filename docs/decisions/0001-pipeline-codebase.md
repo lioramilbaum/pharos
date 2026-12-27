@@ -1,8 +1,9 @@
 # 0001. Pipeline codebase, where its jobs run, and the data passed between stages
 
 - Status: Accepted. Amended by [ADR 0004](0004-mvp-system-design.md) for the MVP: no
-  LangGraph, GitHub artifact attestations instead of `slsa-github-generator`, and
-  the version format `<upstream version>.<N>-pharos`.
+  LangGraph, GitHub artifact attestations instead of `slsa-github-generator`, the
+  version format `<upstream version>.<N>-pharos`, and Send upstream as the last
+  stage (4. Build and sign, 5. Publish, 6. Send upstream).
 
 ## Context
 
