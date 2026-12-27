@@ -721,3 +721,30 @@ def test_baseline_checks_the_output_directory_before_building(
 
     assert not output.exists()
     assert "nothing written" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["advisories", "usage"])
+def test_projects_file_that_is_not_utf8_is_reported(
+    command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    projects = tmp_path / "projects.yaml"
+    projects.write_bytes(b'projects: "\xe9"\n')
+    output = tmp_path / "output.json"
+
+    assert main([command, "--projects", str(projects), "--output", str(output)]) == 1
+
+    assert not output.exists()
+    assert f"cannot read {projects}" in capsys.readouterr().err
+
+
+def test_baseline_reports_a_spec_that_is_not_utf8(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = tmp_path / "spec.yaml"
+    spec.write_bytes(b'projects: "\xe9"\n')
+    output = tmp_path / "baseline.json"
+
+    assert main(_baseline_arguments(tmp_path, output)) == 1
+
+    assert not output.exists()
+    assert f"cannot read {spec}" in capsys.readouterr().err

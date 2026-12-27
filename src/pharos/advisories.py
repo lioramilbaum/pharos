@@ -138,7 +138,7 @@ def load_tracked(path: Path) -> TrackedProjects:
     """Read and validate the tracked projects file."""
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise IngestError(f"cannot read {path}: {exc}") from exc
     try:
         data = yaml.safe_load(text)
