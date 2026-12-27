@@ -36,7 +36,9 @@ foundation.
 1. **Upstream first.** Before a fix is published, Pharos opens a pull request on
    the upstream project and tracks it until it is merged or closed. Publishing
    does not wait for the outcome. If upstream cannot accept a pull request,
-   Pharos records that and still publishes. Pharos follows upstream embargo
+   Pharos records that and still publishes. The Pharos package is temporary: once
+   upstream has merged the fix and publicly released it, the package is marked as
+   replaced, and its files stay available. Pharos follows upstream embargo
    dates; until embargo handling is defined, it works only on publicly
    disclosed vulnerabilities.
 2. **Public by default.** Once disclosure allows, every fix, its tests and its

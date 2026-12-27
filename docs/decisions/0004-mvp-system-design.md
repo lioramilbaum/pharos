@@ -1,0 +1,116 @@
+# 0004. System design for the MVP
+
+- Status: Accepted
+- Amends: [ADR 0001](0001-pipeline-codebase.md) (orchestration, provenance tool
+  and version format)
+
+## Context
+
+The MVP (#19) takes one CVE in one affected package through all six stages and
+publishes a fix that anyone can download and verify. Selection (#6, #7) and the
+build baseline (#8) exist. Before the remaining stages are built, these questions
+needed an answer: how work moves between stages, where patches live, how the
+package relates to upstream, and which formats and tools the release uses.
+
+The maintainer made the choices below on 2026-12-27.
+
+## Decision
+
+### Scope
+
+One CVE in one affected package: CVE-2024-38820 in
+`org.springframework:spring-context` 5.3.39 (see
+[ADR 0002](0002-work-queue-ranking.md)). Out of scope: a second CVE, any other
+package the same CVE affects (including `spring-web`), other ecosystems, Maven
+Central, and embargoed vulnerabilities (#21).
+
+### Flow
+
+```
+                     approved commit
+ Fix ──► Review ──┬──────────────────► Build & sign ──► temporary store
+                  │                                          ▲
+                  │                                          │ retires the package
+                  └──► upstream pull request ──► merge ──► upstream release
+```
+
+The lasting home for a fix is the upstream project. Pharos opens a pull request
+there, and serves its own signed package from a temporary store in the meantime.
+The store does not wait for upstream, as [GOVERNANCE.md](../../GOVERNANCE.md)
+rule 1 requires.
+
+### Choices
+
+| Question | Choice | Why |
+| --- | --- | --- |
+| Version format (#3) | `<upstream version>.<N>-pharos`, for example `5.3.39.1-pharos` | See [Version format](#version-format). |
+| Orchestration (#22) | GitHub Actions jobs and a review pull request. LangGraph is left out of the MVP and can be added later. | One CVE does not need a hosted worker and a Postgres database. The pull request holds the state while a run waits for review. |
+| Where patches live (#11) | On a branch in a Pharos fork of the upstream repository | The upstream pull request needs a fork anyway. The commit that is reviewed, built and sent upstream is then the same one. |
+| Regression test (#9) | One short test in Spring's own `DataBinderTests`, in the fork next to the fix, and part of the upstream pull request | The upstream suite passes on 5.3.39 although the vulnerability is there, so a new test is needed. General tooling that finds fix commits and checks tests is not needed for one CVE. |
+| Approval (#5, #11) | A bot account opens each fix's pull request, and a maintainer approves it before release | GitHub does not let authors approve their own pull requests, and GOVERNANCE.md requires a reviewer who did not write the fix. |
+| Provenance (#12) | GitHub artifact attestations, from a reusable workflow | It is built into GitHub Actions, where the builds run, and signs through Sigstore, so there are no signing keys to manage. [GitHub's documentation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) says attestations give SLSA Build Level 2, and that a reusable workflow can reach Level 3. |
+| Package store (#14) | A static HTTPS site on a domain the project owns | GitHub Packages [needs an access token even for public packages](https://docs.github.com/en/enterprise-server@latest/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry). Owning the domain lets the host change later. |
+
+### Version format
+
+The earlier form, `5.3.39-pharos.1`, is unsafe in Gradle. When a build asks for
+both `5.3.39` and `5.3.39-pharos.1`, Gradle selects `5.3.39`, the vulnerable
+version. Putting the number before the name avoids this.
+
+| Compared | Maven 3.9.11 ranks higher | Gradle 8.10.2 selects |
+| --- | --- | --- |
+| `5.3.39` and `5.3.39-pharos.1` | `5.3.39-pharos.1` | **`5.3.39`** |
+| `5.3.39` and `5.3.39.1-pharos` | `5.3.39.1-pharos` | `5.3.39.1-pharos` |
+| `5.3.39.1-pharos` and `5.3.40` | `5.3.40` | `5.3.40` |
+
+Gradle also selects `5.3.39.2-pharos` over `5.3.39.1-pharos`. These were one-off
+checks on 2026-12-27, with Maven's `ComparableVersion` and with Gradle conflict
+resolution against a local repository. Version ranges, Renovate and OSV-Scanner
+are not tested yet. #3 covers them, and makes the checks repeatable.
+
+### When a Pharos package retires
+
+A package retires when both are true: the upstream pull request is merged, and a
+fixed version built by the upstream project's own workflows is publicly
+available. A merge alone is not enough, because users would have nothing to move
+to.
+
+Retiring marks the package as replaced and points its advisory at the upstream
+version. The files stay available, so builds that pin the Pharos version keep
+working.
+
+If upstream never releases the fix, Pharos keeps producing and serving its
+package, marked as having no public upstream release. This is likely for the MVP
+target: [Spring's notice](https://spring.io/security/cve-2024-38820) lists the 5.3
+fix, 5.3.41, as Enterprise Support only.
+
+### The model API key
+
+ADR 0001 says that the Fix agent runs with no credentials, but the agent must call
+a model. The key stays in the process that drives the agent. It is never passed
+into the containers that run upstream code.
+
+## Consequences
+
+- The code does not follow the version format yet. `pharos_version()`, the models
+  and their fixtures still use `-pharos.N` until #3 changes them.
+- No issue covers retiring a package yet. It needs a job that watches for the
+  upstream release, and a way to mark a package as replaced.
+- The domain for the store must be chosen before #14 is built.
+- Scanners may keep flagging the fixed jar. The public advisory lists every
+  version up to 5.3.40 as affected, and a Pharos advisory cannot change that entry.
+  Clearing it depends on tools that read the VEX statement (#13).
+- `spring-web` stays flagged. The advisory names it too, and whether it needs its
+  own patch is not checked in the MVP.
+- CVE-2025-22233 follows up on this fix in the same file and is not covered. The
+  release notes must say so.
+
+## Rejected alternatives
+
+- **Patch files in this repository.** The upstream pull request would still need a
+  fork, so the reviewed commit and the submitted commit would differ.
+- **`slsa-github-generator`,** named in ADR 0001. GitHub artifact attestations
+  need no extra tool.
+- **Switching to a CVE that upstream still accepts fixes for.** The maintainer
+  chose to stay with the 5.3 target.
+- **Deleting retired packages.** It would break builds that pin them.
