@@ -42,7 +42,8 @@ queue of work items (`(package, version line, vulnerability)`).
 
 - Locate the upstream fix if one exists and backport it to the older version
   line; otherwise write a minimal fix.
-- An AI agent proposes the patch; it must:
+- An AI agent proposes the patch (#48). The agent comes after the MVP, whose one fix
+  is backported without it. Either way, the patch must:
   - build cleanly with the version's original toolchain,
   - pass the project's own test suite,
   - pass a regression test that reproduces the vulnerability and fails without
