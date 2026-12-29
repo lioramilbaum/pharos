@@ -156,6 +156,10 @@ uv run pharos validate build-record build-work/out1/build-record.json
   one only in the entries the release spec lists, and each of those differs.
 - Each build needs a new work directory and a new or empty output directory. It
   needs Docker, memory and network access as for `pharos baseline`.
+- Two builds on one disk can hide a dependence on file order. To check locally,
+  put the second work directory on a file system that lists the files in a different
+  order (compare `ls -f` of a source directory in both), for example an HFS+ disk
+  image on a Mac whose own disk is APFS. The Release workflow uses two runners.
 - With Docker's overlay2 image store, a host that already has the pinned image for
   another platform (for example an arm64 Mac after `pharos baseline`) fails with
   "cannot overwrite digest". Remove the local image by its digest

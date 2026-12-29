@@ -47,6 +47,18 @@ def test_init_script_sets_the_version_on_one_project_only() -> None:
     assert "@" not in script
 
 
+def test_init_script_sorts_the_javadoc_sources_of_the_release_project() -> None:
+    script = release_init_script(_spec())
+
+    evaluated = script.split("gradle.projectsEvaluated {")[1]
+    assert (
+        'rootProject.project(":spring-context").tasks.withType(Javadoc)'
+        ".configureEach { t ->\n"
+        "        t.source = t.project.files(t.source.files.sort { it.path })\n"
+    ) in evaluated
+    assert script.count("t.source = ") == 1
+
+
 def _jar(path: Path, entries: dict[str, bytes]) -> Path:
     with zipfile.ZipFile(path, "w") as jar:
         for name, data in entries.items():
