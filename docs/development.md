@@ -37,7 +37,8 @@ uv run pharos validate signed-build build.json   # exit 0 if valid, 1 with error
 Model names are listed by `uv run pharos schema --help`: `work-item`,
 `work-queue`, `candidate-patch`, `review-decision`, `upstream-submission`,
 `signed-build`, `publication`, `pipeline-state`, `affected-list`,
-`usage-snapshot` and `build-baseline`. Example inputs are in `tests/fixtures/`.
+`usage-snapshot`, `build-baseline` and `build-record`. Example inputs are in
+`tests/fixtures/`.
 
 ## Ingesting advisories
 
@@ -132,17 +133,108 @@ uv run pharos validate build-baseline baselines/org.springframework/spring-conte
   with a warning.
 - `build-work/` is ignored by git. It is kept, so the logs and reports stay.
 
+## Building a release
+
+A release spec in `releases/` names a reviewed commit in a Pharos fork, the base
+version and the toolchain spec whose pins it uses. `pharos build` builds it and
+`pharos compare-builds` checks that two builds are identical:
+
+```sh
+uv run pharos build --spec releases/org.springframework/spring-context/5.3.39.1-pharos.yaml \
+  --work-dir build-work/r1 --output-dir build-work/out1
+uv run pharos build --spec releases/org.springframework/spring-context/5.3.39.1-pharos.yaml \
+  --work-dir build-work/r2 --output-dir build-work/out2
+uv run pharos compare-builds build-work/out1 build-work/out2
+uv run pharos validate build-record build-work/out1/build-record.json
+```
+
+- The output directory gets the jar, sources jar, javadoc jar, POM, Gradle module
+  file and `build-record.json`. The record names the source commit, the spec and
+  toolchain spec hashes, the image, platform, JDK and Gradle versions, and the
+  SHA-256 of each file and of each dependency in the Gradle cache.
+- The build fails, and writes nothing, unless the jar differs from the published
+  one only in the entries the release spec lists, and each of those differs.
+- Each build needs a new work directory and a new or empty output directory. It
+  needs Docker, memory and network access as for `pharos baseline`.
+- With Docker's overlay2 image store, a host that already has the pinned image for
+  another platform (for example an arm64 Mac after `pharos baseline`) fails with
+  "cannot overwrite digest". Remove the local image by its digest
+  (`docker rmi <image>`) and run the build again.
+- The release platform is `linux/amd64`, whatever the Docker host is. On an arm64
+  host it is emulated, which is much slower and may exceed the phase limits.
+- Use `umask 022`. File modes can reach the jars, so another umask may change
+  their bytes.
+- The build phase has no network. Keep it that way: the javadoc task has links
+  to external documentation, so with a network its output could depend on what
+  those sites serve.
+
+The release itself is built by `.github/workflows/release.yml`, started by hand
+with `workflow_dispatch`. It calls `release-build.yml`, which builds twice on
+separate runners, compares the two builds and, only on `main`, attests the files.
+It publishes nothing: the files, the build record and the attestation bundle are
+workflow artifacts.
+
+### Verifying the provenance
+
+1. Verify the build record:
+
+   ```sh
+   gh attestation verify build-record.json --repo lioramilbaum/pharos \
+     --signer-workflow lioramilbaum/pharos/.github/workflows/release-build.yml \
+     --source-ref refs/heads/main \
+     --deny-self-hosted-runners
+   ```
+
+   `--source-ref` is required. Without it, an attestation made from another branch,
+   which someone with write access could do, would also pass.
+2. Check that `package`, `version` and `source_commit` in the record are the values
+   you expect.
+3. Check that the SHA-256 of each file equals its entry under `outputs` in the
+   record, for example with `shasum -a 256 <file>`.
+
+The build record is what ties the files to the source. `gh attestation verify`
+matches a file by its digest, not by its name, so a file that passes it on its own
+may be any of the attested files. Compare each file with the entry for its name.
+
+### Gaps to SLSA Build Level 3
+
+Level 3 is the aim. It is not claimed. The known gaps are:
+
+- Dependency checksums are recorded and compared between the two builds. They are
+  not pinned in advance.
+- The fork commit is in the attested build record. The provenance statement is
+  made from the workflow run, so it is expected to name this repository's commit
+  and not the fork commit. This has not been checked on a real attestation.
+- The caller and the reusable workflow are in one repository, so the same
+  maintainers can change both.
+- Files pass from the build job to the attest job as workflow artifacts. The
+  compare and attest jobs download the artifact separately.
+- The build checks the source commit SHA, not that the commit is on the reviewed
+  branch. GitHub serves a commit from any fork in a network through any repository
+  in it, so a reviewer of a release spec must confirm that the commit is on the
+  fork's `pharos/` branch.
+- Only the main jar is compared with the published one. The POM, module file,
+  sources jar and javadoc jar are not.
+- Dependency hashes are taken after the prepare phase has run build code with
+  network access, and the whole Gradle home passes to the build phase. They are
+  evidence, not proof.
+- A changed entry, such as `DataBinder.class`, is allowed to differ, but its content
+  is not checked.
+
 ## Tests
 
 - `tests/test_baseline.py` covers how test outcomes are classified over several
   runs (failing, flaky, skipped, and unstable names), the DTD rule for reports,
-  and the jar comparison, including the expected year-only difference.
+  and the jar comparison, including the expected year-only difference and a
+  listed changed entry.
+- `tests/test_release.py` covers the release init script, the allowed jar
+  differences, the dependency hashes and the comparison of two builds.
 - `tests/test_toolchain.py` checks the Gradle flags (no build cache, the worker
   cap, offline builds and tests with no network), the pinned image, the source
   commit check, the refused non-empty work directory, the timeout that kills the
   named container, and the rules for failing and killed test runs. It also checks
   that the committed baseline matches the committed spec. That check fails until
-  the baseline is committed.
+  the baseline is committed. It also runs a release build with a fake Docker.
 - `tests/test_models.py` checks that each fixture validates, round-trips through
   JSON, and that the rules on each model (for example, an approved review must
   name a commit) are enforced.
@@ -159,7 +251,9 @@ uv run pharos validate build-baseline baselines/org.springframework/spring-conte
   that a single 404 means no count and that all 404s fail, and malformed
   responses.
 - `tests/test_cli.py` covers the `pharos` command, including `advisories`,
-  `usage` and `rank`.
+  `usage`, `rank`, `build` and `compare-builds`.
+- `tests/test_tooling.py` checks the workflows: the `uv` version, actions pinned
+  to commits, and the write permissions and time limit of the release build.
 
 Stage modules in `src/pharos/stages/` raise `NotImplementedError` until their
 issue is implemented. The error names the issue.
@@ -175,6 +269,10 @@ SHAs.
 advisories (see [Ingesting advisories](#ingesting-advisories)), uploads the
 result, ranks it (see [Ranking the work queue](#ranking-the-work-queue)) and
 uploads the queue. Only this workflow's ingest step receives `GITHUB_TOKEN`.
+
+`.github/workflows/release.yml` runs on demand and calls the reusable
+`release-build.yml` (see [Building a release](#building-a-release)). Only the
+attest job can write, and it runs no code from this repository or upstream.
 
 ## Tool versions
 

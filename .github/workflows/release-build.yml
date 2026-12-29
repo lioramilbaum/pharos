@@ -1,0 +1,91 @@
+name: Release build
+
+# Builds the release twice on separate runners, compares the results and attests them (#12).
+# It publishes nothing. It takes no inputs, so a caller cannot change what is built.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    # The phase limits of a release build add up to 70 minutes.
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No cache: a release build must not depend on an earlier run.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - run: make install
+      - name: Build the release
+        run: |
+          uv run --locked pharos build \
+            --spec releases/org.springframework/spring-context/5.3.39.1-pharos.yaml \
+            --work-dir build-work/release \
+            --output-dir build-output
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build-${{ matrix.copy }}
+          path: build-output/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-logs-${{ matrix.copy }}
+          path: build-work/release/logs/
+          if-no-files-found: warn
+
+  compare:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - run: make install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-build-*
+          path: builds
+      - run: uv run --locked pharos compare-builds builds/release-build-1 builds/release-build-2
+
+  # Runs no upstream code and no code from this repository.
+  attest:
+    needs: compare
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-build-1
+          path: release
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-attestation
+          path: ${{ steps.attest.outputs.bundle-path }}
+          if-no-files-found: error

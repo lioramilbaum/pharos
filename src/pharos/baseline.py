@@ -17,6 +17,7 @@ from pathlib import Path
 from pharos.models import (
     ArtifactComparison,
     ArtifactRef,
+    ChangedEntry,
     EntryDifference,
     ExpectedDifference,
     TestBaseline,
@@ -153,12 +154,15 @@ def compare_jars(
     published: Path,
     reference: ArtifactRef,
     expected: Sequence[ExpectedDifference],
+    changed: Sequence[ChangedEntry] = (),
 ) -> ArtifactComparison:
     """Compare a built jar with the published one, entry by entry.
 
     A content difference is expected only when its entry is listed in expected and the
-    two sides are equal after that entry's pattern is removed. Raises ValueError when
-    either jar has two entries with the same name.
+    two sides are equal after that entry's pattern is removed, or when the entry is
+    listed in changed, where any content is expected. An entry that is added or removed
+    is never expected. Raises ValueError when either jar has two entries with the same
+    name.
     """
     with zipfile.ZipFile(built) as left, zipfile.ZipFile(published) as right:
         built_names = left.namelist()
@@ -167,6 +171,7 @@ def compare_jars(
             if len(set(names)) != len(names):
                 raise ValueError("a jar has duplicate entry names")
         rules = {rule.path: rule for rule in expected}
+        reasons = {entry.path: entry.reason for entry in changed}
         built_set = set(built_names)
         published_set = set(published_names)
         common = sorted(built_set & published_set)
@@ -186,16 +191,21 @@ def compare_jars(
             if before == after:
                 continue
             rule = rules.get(name)
-            if rule is not None and _equal_without(before, after, rule.pattern):
-                differences.append(
-                    EntryDifference(
-                        path=name, kind="content", expected=True, reason=rule.reason
-                    )
+            reason = reasons.get(name)
+            if (
+                reason is None
+                and rule is not None
+                and _equal_without(before, after, rule.pattern)
+            ):
+                reason = rule.reason
+            differences.append(
+                EntryDifference(
+                    path=name,
+                    kind="content",
+                    expected=reason is not None,
+                    reason=reason,
                 )
-            else:
-                differences.append(
-                    EntryDifference(path=name, kind="content", expected=False)
-                )
+            )
         same_timestamps = all(
             left.getinfo(name).date_time == right.getinfo(name).date_time
             for name in common

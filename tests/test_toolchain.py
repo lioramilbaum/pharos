@@ -1,12 +1,15 @@
 import hashlib
+import io
 import subprocess
 import sys
+import tarfile
+import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
 import yaml
-from conftest import BASELINE_PATH, REPO, SPEC_PATH
+from conftest import BASELINE_PATH, RELEASE_SPEC_PATH, REPO, SPEC_PATH
 
 from pharos.advisories import Response
 from pharos.models import BuildBaseline, BuildSpec
@@ -33,7 +36,9 @@ from pharos.toolchain import (
     _server_platform,
     _test_run,
     build_baseline,
+    build_release,
     gradle_command,
+    load_release_spec,
     load_spec,
     run_process,
 )
@@ -580,5 +585,292 @@ def test_unwritable_log_is_reported_as_a_log_error(tmp_path: Path) -> None:
     # tmp_path is a directory, so it cannot be opened as the log file.
     with pytest.raises(BuildError, match="cannot write the log"):
         _execute(runner, ["docker", "version"], 60, tmp_path, "docker")
+
+    assert runner.calls == []
+
+
+FORK_COMMIT = "78f960b4b39a65d63fe2cf5f453f875663b56090"
+DATA_BINDER = "org/springframework/validation/DataBinder.class"
+MAIN_JAR = "spring-context-5.3.39.1-pharos.jar"
+CACHE_KEY = "org.example/demo/1.0/abc/demo-1.0.jar"
+INIT = "/tool/release.init.gradle"
+
+
+def _jar_bytes(version: str, binder: bytes) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as jar:
+        for name in ("MANIFEST.MF", "notice.txt", "license.txt"):
+            jar.writestr(f"META-INF/{name}", f"Spring {version}\n")
+        jar.writestr(DATA_BINDER, binder)
+    return buffer.getvalue()
+
+
+PUBLISHED_JAR = _jar_bytes("5.3.39", b"\xca\xfe old")
+BUILT_JAR = _jar_bytes("5.3.39.1-pharos", b"\xca\xfe fixed")
+
+
+def _release_files(tmp_path: Path, **updates: object) -> Path:
+    """A release spec beside a toolchain spec whose published jar is PUBLISHED_JAR."""
+    toolchain = yaml.safe_load(SPEC_PATH.read_text(encoding="utf-8"))
+    toolchain["published_sha256"] = hashlib.sha256(PUBLISHED_JAR).hexdigest()
+    (tmp_path / "toolchain.yaml").write_text(
+        yaml.safe_dump(toolchain), encoding="utf-8"
+    )
+    release = yaml.safe_load(RELEASE_SPEC_PATH.read_text(encoding="utf-8"))
+    release["toolchain"] = "toolchain.yaml"
+    release.update(updates)
+    path = tmp_path / "release.yaml"
+    path.write_text(yaml.safe_dump(release), encoding="utf-8")
+    return path
+
+
+class ReleaseDocker:
+    """Answer the commands of a release build, and create the files they would."""
+
+    def __init__(
+        self,
+        *,
+        jar: bytes = BUILT_JAR,
+        missing: str | None = None,
+        symlink: str | None = None,
+        linked_directory: Path | None = None,
+    ) -> None:
+        self.jar = jar
+        self.missing = missing
+        self.symlink = symlink
+        self.linked_directory = linked_directory
+
+    def __call__(self, args: list[str]) -> Result:
+        if args[:2] == ["docker", "version"]:
+            return Result(0, "linux/arm64\n")
+        if "rev-parse" in args:
+            return Result(0, f"{FORK_COMMIT}\n")
+        if "archive" in args:
+            output = next(a for a in args if a.startswith("--output="))
+            with tarfile.open(output.removeprefix("--output="), "w") as tar:
+                tar.addfile(tarfile.TarInfo("README"), io.BytesIO())
+            return Result(0, "")
+        if args[:2] != ["docker", "run"]:
+            return Result(0, "")
+        if "java" in args:
+            return Result(0, 'openjdk version "1.8.0_422"\n')
+        mounts = {
+            args[i + 1].split(":")[1]: Path(args[i + 1].split(":")[0])
+            for i, arg in enumerate(args)
+            if arg == "-v"
+        }
+        if "pharos-tool" in args:
+            gradle = mounts["/tool"] / "gradle-7.5.1" / "bin" / "gradle"
+            gradle.parent.mkdir(parents=True)
+            gradle.write_text("", encoding="utf-8")
+        elif "--offline" not in args:
+            cached = mounts["/gradle-home"] / "caches/modules-2/files-2.1" / CACHE_KEY
+            cached.parent.mkdir(parents=True)
+            cached.write_bytes(b"dependency")
+        else:
+            # Build code can write to the cache too. None of this may be recorded.
+            files = mounts["/gradle-home"] / "caches/modules-2/files-2.1"
+            (files / CACHE_KEY).write_bytes(b"changed by the build")
+            (files / "added-by-the-build.jar").write_bytes(b"added")
+            self._outputs(mounts["/work"])
+        return Result(0, "")
+
+    def _outputs(self, source: Path) -> None:
+        if self.linked_directory is not None:
+            # The POM and module file are then regular files, outside the source copy.
+            self.linked_directory.mkdir()
+            publications = source / "spring-context" / "build" / "publications"
+            publications.mkdir(parents=True)
+            (publications / "mavenJava").symlink_to(self.linked_directory)
+        for output in load_release_spec(RELEASE_SPEC_PATH).outputs:
+            if output.name == self.missing:
+                continue
+            target = source / output.path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if output.name == self.symlink:
+                target.symlink_to("/etc/hosts")
+            elif output.name == MAIN_JAR:
+                target.write_bytes(self.jar)
+            else:
+                target.write_bytes(output.name.encode())
+
+
+def _publisher(url: str, body: bytes | None) -> Response:
+    return Response(PUBLISHED_JAR, None)
+
+
+def _gradle_runs(runner: FakeRunner) -> list[list[str]]:
+    return [args for args in runner.calls if "--no-daemon" in args]
+
+
+def test_committed_release_spec_matches_its_toolchain_spec() -> None:
+    release = load_release_spec(RELEASE_SPEC_PATH)
+    toolchain = load_spec(RELEASE_SPEC_PATH.parent / release.toolchain)
+
+    assert (RELEASE_SPEC_PATH.parent / release.toolchain).resolve() == SPEC_PATH
+    assert (release.package, release.base_version) == (
+        toolchain.package,
+        toolchain.version,
+    )
+    assert release.source_commit == FORK_COMMIT
+    assert release.platform == "linux/amd64"
+    assert release.version == "5.3.39.1-pharos"
+
+
+def test_release_build_writes_the_outputs_and_the_record(tmp_path: Path) -> None:
+    spec_path = _release_files(tmp_path)
+    runner = FakeRunner(ReleaseDocker())
+    work = tmp_path / "work"
+    output = tmp_path / "out"
+
+    record = build_release(spec_path, work, output, fetch=_publisher, runner=runner)
+
+    names = sorted(path.name for path in output.iterdir())
+    assert names == sorted(record.outputs)
+    assert len(names) == 5
+    assert "spring-context-5.3.39.1-pharos.pom" in names
+    assert "spring-context-5.3.39.1-pharos.module" in names
+    for name, digest in record.outputs.items():
+        assert hashlib.sha256((output / name).read_bytes()).hexdigest() == digest
+    assert record.dependencies == {CACHE_KEY: hashlib.sha256(b"dependency").hexdigest()}
+    assert record.version == "5.3.39.1-pharos"
+    assert record.source_commit == FORK_COMMIT
+    assert record.platform == "linux/amd64"
+    assert record.java_version == "1.8.0_422"
+    assert record.spec_sha256 == hashlib.sha256(spec_path.read_bytes()).hexdigest()
+    assert (
+        record.toolchain_sha256
+        == hashlib.sha256((tmp_path / "toolchain.yaml").read_bytes()).hexdigest()
+    )
+    assert (work / "tool" / "release.init.gradle").is_file()
+
+
+def test_release_build_runs_the_fork_commit_on_amd64(tmp_path: Path) -> None:
+    runner = FakeRunner(ReleaseDocker())
+
+    build_release(
+        _release_files(tmp_path),
+        tmp_path / "work",
+        tmp_path / "out",
+        fetch=_publisher,
+        runner=runner,
+    )
+
+    fetch = next(args for args in runner.calls if "fetch" in args)
+    assert fetch[-2:] == [
+        "https://github.com/pharos-forks/spring-framework",
+        FORK_COMMIT,
+    ]
+    containers = [
+        a for a in runner.calls if a[:2] in (["docker", "run"], ["docker", "pull"])
+    ]
+    assert len(containers) == 5
+    for args in containers:
+        assert _option(args, "--platform") == "linux/amd64"
+    prepare, build = _gradle_runs(runner)
+    for args in (prepare, build):
+        assert _option(args, "-I") == INIT
+        assert ":spring-context:jar" in args
+        assert not {"test", "cleanTest", "testClasses"} & set(args)
+    assert "--network" not in prepare
+    assert "--offline" not in prepare
+    assert _option(build, "--network") == "none"
+    assert "--offline" in build
+
+
+@pytest.mark.parametrize(
+    ("docker", "message"),
+    [
+        (
+            ReleaseDocker(missing="spring-context-5.3.39.1-pharos.pom"),
+            "did not produce",
+        ),
+        (ReleaseDocker(missing=MAIN_JAR), "did not produce"),
+        (
+            ReleaseDocker(symlink="spring-context-5.3.39.1-pharos.pom"),
+            "not a regular file",
+        ),
+        (ReleaseDocker(jar=PUBLISHED_JAR), "do not differ"),
+        (
+            ReleaseDocker(jar=_jar_bytes("5.3.39.1-pharos extra", b"\xca\xfe fixed")),
+            "unexpected",
+        ),
+        (ReleaseDocker(jar=b"not a zip"), "cannot compare"),
+    ],
+)
+def test_bad_release_output_is_refused_and_nothing_is_written(
+    tmp_path: Path, docker: ReleaseDocker, message: str
+) -> None:
+    output = tmp_path / "out"
+
+    with pytest.raises(BuildError, match=message):
+        build_release(
+            _release_files(tmp_path),
+            tmp_path / "work",
+            output,
+            fetch=_publisher,
+            runner=FakeRunner(docker),
+        )
+
+    assert not output.exists() or not any(output.iterdir())
+
+
+def test_output_below_a_directory_linked_outside_the_source_is_refused(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside"
+    output = tmp_path / "out"
+
+    with pytest.raises(BuildError, match="not a regular file"):
+        build_release(
+            _release_files(tmp_path),
+            tmp_path / "work",
+            output,
+            fetch=_publisher,
+            runner=FakeRunner(ReleaseDocker(linked_directory=outside)),
+        )
+
+    assert (outside / "pom-default.xml").is_file()
+    assert not output.exists()
+
+
+def test_non_empty_output_directory_is_refused_before_anything_runs(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "out"
+    output.mkdir()
+    (output / "old").write_text("x", encoding="utf-8")
+    runner = FakeRunner()
+
+    with pytest.raises(BuildError, match="not an empty directory"):
+        build_release(
+            _release_files(tmp_path),
+            tmp_path / "work",
+            output,
+            fetch=_publisher,
+            runner=runner,
+        )
+
+    assert runner.calls == []
+
+
+def test_release_spec_that_disagrees_with_its_toolchain_is_refused(
+    tmp_path: Path,
+) -> None:
+    spec_path = _release_files(tmp_path, package="org.springframework:spring-core")
+    data = yaml.safe_load(spec_path.read_text(encoding="utf-8"))
+    for item in data["outputs"]:
+        item["name"] = item["name"].replace("spring-context-", "spring-core-")
+    spec_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    runner = FakeRunner()
+
+    with pytest.raises(BuildError, match="does not match"):
+        build_release(
+            spec_path,
+            tmp_path / "work",
+            tmp_path / "out",
+            fetch=_publisher,
+            runner=runner,
+        )
 
     assert runner.calls == []

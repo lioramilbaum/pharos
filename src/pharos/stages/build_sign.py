@@ -5,4 +5,5 @@ from pharos.models import ReviewDecision, SignedBuild, WorkItem
 
 def run(item: WorkItem, review: ReviewDecision) -> SignedBuild:
     """Build the approved commit and sign its artifacts, SBOM, VEX and provenance."""
-    raise NotImplementedError("Implemented in #12")
+    # The build half is `pharos build` (#12). A SignedBuild also needs the SBOM and VEX.
+    raise NotImplementedError("Implemented in #13. The build half is `pharos build`.")

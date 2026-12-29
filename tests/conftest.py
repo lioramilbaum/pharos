@@ -10,6 +10,13 @@ REPO = Path(__file__).resolve().parents[1]
 SPEC_PATH = (
     REPO / "toolchains" / "org.springframework" / "spring-context" / "5.3.39.yaml"
 )
+RELEASE_SPEC_PATH = (
+    REPO
+    / "releases"
+    / "org.springframework"
+    / "spring-context"
+    / "5.3.39.1-pharos.yaml"
+)
 BASELINE_PATH = (
     REPO / "baselines" / "org.springframework" / "spring-context" / "5.3.39.json"
 )

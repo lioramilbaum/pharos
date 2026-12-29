@@ -1,0 +1,40 @@
+# Release spec for org.springframework:spring-context 5.3.39.1-pharos (#12).
+# `pharos build --spec` reads it. The image, Gradle and the published jar are pinned in
+# the toolchain spec, whose path is relative to this file's directory.
+package: org.springframework:spring-context
+base_version: 5.3.39
+release: 1
+toolchain: ../../../toolchains/org.springframework/spring-context/5.3.39.yaml
+# The reviewed merge of the CVE-2024-38820 fix and its test, on branch pharos/5.3.39.
+source_repository: https://github.com/pharos-forks/spring-framework
+source_commit: 78f960b4b39a65d63fe2cf5f453f875663b56090
+platform: linux/amd64
+project: ":spring-context"
+# The year in the published jar's notice. The build writes the current year.
+copyright_year: 2024
+tasks:
+  - ":spring-context:jar"
+  - ":spring-context:sourcesJar"
+  - ":spring-context:javadocJar"
+  - ":spring-context:generatePomFileForMavenJavaPublication"
+  - ":spring-context:generateMetadataFileForMavenJavaPublication"
+outputs:
+  - path: spring-context/build/libs/spring-context-5.3.39.1-pharos.jar
+    name: spring-context-5.3.39.1-pharos.jar
+  - path: spring-context/build/libs/spring-context-5.3.39.1-pharos-sources.jar
+    name: spring-context-5.3.39.1-pharos-sources.jar
+  - path: spring-context/build/libs/spring-context-5.3.39.1-pharos-javadoc.jar
+    name: spring-context-5.3.39.1-pharos-javadoc.jar
+  - path: spring-context/build/publications/mavenJava/pom-default.xml
+    name: spring-context-5.3.39.1-pharos.pom
+  - path: spring-context/build/publications/mavenJava/module.json
+    name: spring-context-5.3.39.1-pharos.module
+# Against the published 5.3.39 jar, only these entries may differ, and each one must.
+# In these three, only the version suffix may differ.
+version_only_entries:
+  - META-INF/MANIFEST.MF
+  - META-INF/notice.txt
+  - META-INF/license.txt
+changed_entries:
+  - path: org/springframework/validation/DataBinder.class
+    reason: The fix for CVE-2024-38820.

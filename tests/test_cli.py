@@ -1,4 +1,5 @@
 import errno
+import hashlib
 import importlib
 import importlib.metadata
 import json
@@ -17,7 +18,7 @@ from pharos import __version__, advisories
 from pharos.advisories import MAVEN_METADATA_URL, IngestError, NotFoundError, Response
 from pharos.cli import main
 from pharos.depsdev import DEPSDEV_DEPENDENTS_URL, DEPSDEV_PACKAGE_URL
-from pharos.models import BuildBaseline
+from pharos.models import BuildBaseline, BuildRecord
 from pharos.toolchain import BuildError
 
 
@@ -748,3 +749,91 @@ def test_baseline_reports_a_spec_that_is_not_utf8(
 
     assert not output.exists()
     assert f"cannot read {spec}" in capsys.readouterr().err
+
+
+def _build_arguments(tmp_path: Path) -> list[str]:
+    return [
+        "build",
+        "--spec",
+        str(tmp_path / "spec.yaml"),
+        "--work-dir",
+        str(tmp_path / "work"),
+        "--output-dir",
+        str(tmp_path / "out"),
+    ]
+
+
+def _record() -> BuildRecord:
+    return BuildRecord.model_validate_json(
+        fixture_path("build-record").read_text(encoding="utf-8")
+    )
+
+
+def test_build_writes_a_record_that_validates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def build(spec: Path, work: Path, output: Path, **kwargs: object) -> BuildRecord:
+        output.mkdir()
+        return _record()
+
+    monkeypatch.setattr("pharos.cli.build_release", build)
+
+    assert main(_build_arguments(tmp_path)) == 0
+
+    record = tmp_path / "out" / "build-record.json"
+    assert main(["validate", "build-record", str(record)]) == 0
+
+
+def test_build_failure_exits_one_and_writes_no_record(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
+        raise BuildError("the build did not produce the jar")
+
+    monkeypatch.setattr("pharos.cli.build_release", fail)
+
+    assert main(_build_arguments(tmp_path)) == 1
+
+    assert not (tmp_path / "out").exists()
+    assert "no build record was written" in capsys.readouterr().err
+
+
+def _built(directory: Path, content: bytes) -> str:
+    directory.mkdir()
+    data = _record().model_dump(mode="json")
+    data["outputs"] = {"a.jar": hashlib.sha256(content).hexdigest()}
+    (directory / "a.jar").write_bytes(content)
+    (directory / "build-record.json").write_text(json.dumps(data), encoding="utf-8")
+    return str(directory)
+
+
+def test_compare_builds_accepts_equal_builds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = _built(tmp_path / "a", b"same")
+    second = _built(tmp_path / "b", b"same")
+
+    assert main(["compare-builds", first, second]) == 0
+
+    assert "identical" in capsys.readouterr().out
+
+
+def test_compare_builds_names_the_differing_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = _built(tmp_path / "a", b"one")
+    second = _built(tmp_path / "b", b"two")
+
+    assert main(["compare-builds", first, second]) == 1
+
+    assert "output a.jar differs" in capsys.readouterr().err
+
+
+def test_compare_builds_reports_a_missing_record(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["compare-builds", str(tmp_path), str(tmp_path)]) == 1
+
+    assert "cannot read" in capsys.readouterr().err

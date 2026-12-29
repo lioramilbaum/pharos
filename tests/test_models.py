@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 import yaml
-from conftest import SPEC_PATH, fixture_path
+from conftest import RELEASE_SPEC_PATH, SPEC_PATH, fixture_path
 from pydantic import ValidationError
 
 from pharos.models import (
@@ -12,6 +12,7 @@ from pharos.models import (
     BuildBaseline,
     BuildSpec,
     CandidatePatch,
+    ReleaseSpec,
     ReviewDecision,
     SignedBuild,
     UpstreamSubmission,
@@ -210,7 +211,22 @@ def test_work_queue_duplicate_ranks_rejected(load_json: LoadJson) -> None:
 
 
 def test_pharos_version() -> None:
-    assert pharos_version("2.17.1", 1) == "2.17.1-pharos.1"
+    assert pharos_version("2.17.1", 1) == "2.17.1.1-pharos"
+
+
+@pytest.mark.parametrize("name", ["signed-build", "publication"])
+def test_old_version_format_rejected(load_json: LoadJson, name: str) -> None:
+    data = load_json(name)
+    data["version"] = "2.13.4-pharos.1"
+    with pytest.raises(ValidationError, match="version"):
+        MODELS[name].model_validate(data)
+
+
+@pytest.mark.parametrize("name", ["signed-build", "publication"])
+def test_new_version_format_accepted(load_json: LoadJson, name: str) -> None:
+    data = load_json(name)
+    data["version"] = "2.13.4.1-pharos"
+    MODELS[name].model_validate(data)
 
 
 def test_pharos_version_rejects_zero() -> None:
@@ -391,3 +407,55 @@ def test_test_baseline_lists_must_not_overlap(load_json: LoadJson) -> None:
     data["tests"]["failing"] = [name]
     with pytest.raises(ValidationError, match="must not overlap"):
         BuildBaseline.model_validate(data)
+
+
+def _release_data() -> dict[str, Any]:
+    data: dict[str, Any] = yaml.safe_load(RELEASE_SPEC_PATH.read_text(encoding="utf-8"))
+    return data
+
+
+def test_release_spec_computes_the_version() -> None:
+    assert ReleaseSpec.model_validate(_release_data()).version == "5.3.39.1-pharos"
+
+
+def _output_path(path: str) -> Mutate:
+    def mutate(data: dict[str, Any]) -> None:
+        data["outputs"][0]["path"] = path
+
+    return mutate
+
+
+def _output_name(name: str) -> Mutate:
+    def mutate(data: dict[str, Any]) -> None:
+        data["outputs"][1]["name"] = name
+
+    return mutate
+
+
+def _overlapping_entries(data: dict[str, Any]) -> None:
+    data["version_only_entries"].append(data["changed_entries"][0]["path"])
+
+
+def _no_main_jar(data: dict[str, Any]) -> None:
+    del data["outputs"][0]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _output_path("../outside.jar"),
+        _output_path("/etc/passwd"),
+        _output_name("dir/spring-context-5.3.39.1-pharos.pom"),
+        _output_name("other.pom"),
+        _output_name("spring-context-5.3.39.1-pharos.jar"),
+        _overlapping_entries,
+        _no_main_jar,
+        lambda d: d.update(release=0),
+        lambda d: d.update(project=':x").evil("'),
+    ],
+)
+def test_invalid_release_spec_rejected(mutate: Mutate) -> None:
+    data = _release_data()
+    mutate(data)
+    with pytest.raises(ValidationError):
+        ReleaseSpec.model_validate(data)

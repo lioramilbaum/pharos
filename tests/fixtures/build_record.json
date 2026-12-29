@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "package": "org.springframework:spring-context",
+  "version": "5.3.39.1-pharos",
+  "source_repository": "https://github.com/pharos-forks/spring-framework",
+  "source_commit": "0123456789abcdef0123456789abcdef01234567",
+  "spec_sha256": "844090f2113c6b36569daa6f8f2ce5bc52e8d4c796b68c93fa577db58b5d8fd5",
+  "toolchain_sha256": "7fad610104550c015cca06bb43664aafdb4c04ae7456f7a1b46fe1661f2a827e",
+  "image": "example.invalid/jdk@sha256:0d85f5af1e0dfa09503f0bdb179ab8f37c4225b43d442a3a91e59c3c849bc99e",
+  "platform": "linux/amd64",
+  "java_version": "1.8.0_422",
+  "gradle_version": "7.5.1",
+  "outputs": {
+    "spring-context-5.3.39.1-pharos.jar": "00232c8e33e058ad442d231e65ad6dd6ac4f3c58fe6d6438d90bbd1c998df5a5",
+    "spring-context-5.3.39.1-pharos-sources.jar": "7b9f8986cee404ab630e3c7a16393ef4714512fe14d0f929d851da3296d93479",
+    "spring-context-5.3.39.1-pharos-javadoc.jar": "340a189e2ed90f29c2c01e7b60f043374043e04e0b4ac711c60c9227cf1affc0",
+    "spring-context-5.3.39.1-pharos.pom": "ae577efc9fdbec35504012f775aa54b5c20c92af80c1feb5fb5d569bb248983a",
+    "spring-context-5.3.39.1-pharos.module": "42932e8e2e6eab5935b3c4d04bed7acfb1f5022166f73a65e84bc65a5ff398e6"
+  },
+  "dependencies": {
+    "org.example/demo/1.0/abc/demo-1.0.jar": "3256437159f1ad78b50f59eec4fc4f686c306438efbfbe1e4e79ea43b93d633d"
+  }
+}
