@@ -101,8 +101,7 @@ into the containers that run upstream code.
 
 ## Consequences
 
-- The code does not follow the version format yet. `pharos_version()`, the models
-  and their fixtures still use `-pharos.N` until #3 changes them.
+- The code follows the version format since #12. #3 keeps the ordering tests.
 - The code does not follow the stage order yet. `run_pipeline()` calls Send upstream
   before Build and sign, and the docstrings use the old stage numbers. #16 changes
   both.

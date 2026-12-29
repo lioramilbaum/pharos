@@ -1,0 +1,294 @@
+import hashlib
+import json
+import os
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import RELEASE_SPEC_PATH, fixture_path
+
+from pharos.baseline import compare_jars
+from pharos.models import ArtifactComparison, ArtifactRef, ReleaseSpec
+from pharos.release import (
+    check_release_jar,
+    compare_builds,
+    dependency_hashes,
+    expected_version_differences,
+    release_init_script,
+)
+from pharos.toolchain import load_release_spec
+
+DATA_BINDER = "org/springframework/validation/DataBinder.class"
+VERSIONED = ("META-INF/MANIFEST.MF", "META-INF/notice.txt", "META-INF/license.txt")
+REFERENCE = ArtifactRef(uri="https://example.invalid/demo.jar", sha256="0" * 64)
+
+
+def _spec() -> ReleaseSpec:
+    return load_release_spec(RELEASE_SPEC_PATH)
+
+
+def test_init_script_sets_the_version_on_one_project_only() -> None:
+    script = release_init_script(_spec())
+
+    assert (
+        'gradle.projectsLoaded { it.rootProject.project(":spring-context").version '
+        '= "5.3.39.1-pharos" }'
+    ) in script
+    assert script.count(".version = ") == 1
+    assert "beforeProject" not in script
+    assert "preserveFileTimestamps = false" in script
+    assert "reproducibleFileOrder = true" in script
+    assert "options.noTimestamp = true" in script
+    assert (
+        "d.filter { String l -> l.replaceAll("
+        "'2002-(\\\\d{4}|\\\\$\\\\{copyright\\\\})', '2002-2024') }"
+    ) in script
+    assert "@" not in script
+
+
+def _jar(path: Path, entries: dict[str, bytes]) -> Path:
+    with zipfile.ZipFile(path, "w") as jar:
+        for name, data in entries.items():
+            jar.writestr(name, data)
+    return path
+
+
+def _published() -> dict[str, bytes]:
+    entries = {name: b"Spring 5.3.39\n" for name in VERSIONED}
+    entries[DATA_BINDER] = b"\xca\xfe\xba\xbe old"
+    entries["a/A.class"] = b"\xca\xfe\xba\xbe same"
+    return entries
+
+
+def _built() -> dict[str, bytes]:
+    entries = _published()
+    for name in VERSIONED:
+        entries[name] = b"Spring 5.3.39.1-pharos\n"
+    entries[DATA_BINDER] = b"\xca\xfe\xba\xbe fixed"
+    return entries
+
+
+def _comparison(tmp_path: Path, built: dict[str, bytes]) -> ArtifactComparison:
+    spec = _spec()
+    return compare_jars(
+        _jar(tmp_path / "built.jar", built),
+        _jar(tmp_path / "published.jar", _published()),
+        REFERENCE,
+        expected_version_differences(spec),
+        changed=spec.changed_entries,
+    )
+
+
+def test_jar_with_the_four_listed_differences_is_accepted(tmp_path: Path) -> None:
+    comparison = _comparison(tmp_path, _built())
+
+    check_release_jar(_spec(), comparison)
+
+    assert len(comparison.differences) == 4
+
+
+def test_a_fifth_difference_is_refused(tmp_path: Path) -> None:
+    built = _built()
+    built["a/A.class"] = b"\xca\xfe\xba\xbe other"
+
+    with pytest.raises(ValueError, match=r"a/A\.class"):
+        check_release_jar(_spec(), _comparison(tmp_path, built))
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        b"Spring 5.3.39.1-pharos\nClass-Path: evil.jar\n",
+        b"Spring 5.3.39.2-pharos\n",
+        b"Spring.1-pharos 5.3.39\n",
+    ],
+)
+def test_more_than_the_version_suffix_in_the_manifest_is_refused(
+    tmp_path: Path, manifest: bytes
+) -> None:
+    built = _built()
+    built["META-INF/MANIFEST.MF"] = manifest
+
+    with pytest.raises(ValueError, match="MANIFEST"):
+        check_release_jar(_spec(), _comparison(tmp_path, built))
+
+
+@pytest.mark.parametrize("name", [DATA_BINDER, "META-INF/MANIFEST.MF"])
+def test_listed_entry_that_did_not_change_is_refused(tmp_path: Path, name: str) -> None:
+    built = _built()
+    built[name] = _published()[name]
+
+    with pytest.raises(ValueError, match="do not differ"):
+        check_release_jar(_spec(), _comparison(tmp_path, built))
+
+
+def _cache(home: Path) -> Path:
+    files = home / "caches" / "modules-2" / "files-2.1"
+    target = files / "org.example" / "demo" / "1.0" / "abc"
+    target.mkdir(parents=True)
+    (target / "demo-1.0.jar").write_bytes(b"jar")
+    return files
+
+
+def test_dependency_hashes_are_keyed_by_relative_path(tmp_path: Path) -> None:
+    _cache(tmp_path)
+
+    assert dependency_hashes(tmp_path) == {
+        "org.example/demo/1.0/abc/demo-1.0.jar": hashlib.sha256(b"jar").hexdigest()
+    }
+
+
+@pytest.mark.parametrize("make", [False, True])
+def test_empty_or_missing_cache_is_refused(tmp_path: Path, make: bool) -> None:
+    if make:
+        (tmp_path / "caches" / "modules-2" / "files-2.1").mkdir(parents=True)
+
+    with pytest.raises(ValueError, match="no dependency files"):
+        dependency_hashes(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["link.jar", "linked-directory"])
+def test_symlink_in_the_cache_is_refused(tmp_path: Path, name: str) -> None:
+    files = _cache(tmp_path)
+    target = tmp_path if name == "linked-directory" else Path("/etc/hosts")
+    (files / name).symlink_to(target)
+
+    with pytest.raises(ValueError, match="symlink"):
+        dependency_hashes(tmp_path)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list any directory")
+def test_cache_directory_that_cannot_be_listed_is_refused(tmp_path: Path) -> None:
+    files = _cache(tmp_path)
+    hidden = files / "hidden"
+    hidden.mkdir()
+    (hidden / "hidden.jar").write_bytes(b"jar")
+    mode = hidden.stat().st_mode
+    hidden.chmod(0o111)
+    try:
+        with pytest.raises(ValueError, match="cannot list"):
+            dependency_hashes(tmp_path)
+    finally:
+        hidden.chmod(mode)
+
+
+def test_symlinked_cache_directory_is_refused(tmp_path: Path) -> None:
+    elsewhere = _cache(tmp_path / "other")
+    modules = tmp_path / "home" / "caches" / "modules-2"
+    modules.mkdir(parents=True)
+    (modules / "files-2.1").symlink_to(elsewhere)
+
+    with pytest.raises(ValueError, match="symlink"):
+        dependency_hashes(tmp_path / "home")
+
+
+JAR = "spring-context-5.3.39.1-pharos.jar"
+
+
+def _record(directory: Path, content: bytes = b"jar", **updates: Any) -> Path:
+    directory.mkdir()
+    (directory / JAR).write_bytes(content)
+    data = json.loads(fixture_path("build-record").read_text(encoding="utf-8"))
+    data["outputs"] = {JAR: hashlib.sha256(content).hexdigest()}
+    data["dependencies"] = {"a/a.jar": "1" * 64}
+    data.update(updates)
+    (directory / "build-record.json").write_text(json.dumps(data), encoding="utf-8")
+    return directory
+
+
+def test_equal_builds_have_no_difference(tmp_path: Path) -> None:
+    first = _record(tmp_path / "a")
+    second = _record(tmp_path / "b")
+
+    assert compare_builds(first, second) == []
+
+
+def test_changed_output_names_the_file(tmp_path: Path) -> None:
+    first = _record(tmp_path / "a")
+    second = _record(tmp_path / "b", content=b"other")
+
+    assert compare_builds(first, second) == [f"output {JAR} differs"]
+
+
+def test_tampered_output_does_not_match_its_record(tmp_path: Path) -> None:
+    first = _record(tmp_path / "a")
+    second = _record(tmp_path / "b")
+    (second / JAR).write_bytes(b"jaR")
+
+    lines = compare_builds(first, second)
+
+    assert f"{second / JAR} does not match its build record" in lines
+    assert f"output {JAR} differs" in lines
+
+
+@pytest.mark.parametrize(
+    ("dependencies", "expected"),
+    [
+        ({"a/a.jar": "2" * 64}, ["dependency a/a.jar differs"]),
+        (
+            {"a/a.jar": "1" * 64, "b/b.jar": "1" * 64},
+            ["dependency b/b.jar is only in the second build"],
+        ),
+        (
+            {"b/b.jar": "1" * 64},
+            [
+                "dependency a/a.jar is only in the first build",
+                "dependency b/b.jar is only in the second build",
+            ],
+        ),
+    ],
+)
+def test_dependency_differences_are_named(
+    tmp_path: Path, dependencies: dict[str, str], expected: list[str]
+) -> None:
+    first = _record(tmp_path / "a")
+    second = _record(tmp_path / "b", dependencies=dependencies)
+
+    assert compare_builds(first, second) == expected
+
+
+def test_different_platform_is_reported(tmp_path: Path) -> None:
+    first = _record(tmp_path / "a")
+    second = _record(tmp_path / "b", platform="linux/arm64")
+
+    assert compare_builds(first, second) == ["build record field platform differs"]
+
+
+def test_extra_and_missing_files_are_reported(tmp_path: Path) -> None:
+    first = _record(tmp_path / "a")
+    second = _record(tmp_path / "b")
+    (first / "extra.txt").write_text("x", encoding="utf-8")
+    (second / JAR).unlink()
+
+    assert compare_builds(first, second) == [
+        f"{first / 'extra.txt'} is not in its build record",
+        f"{second / JAR} is missing or is not a regular file",
+    ]
+
+
+def test_symlinked_output_is_refused(tmp_path: Path) -> None:
+    first = _record(tmp_path / "a")
+    second = _record(tmp_path / "b")
+    (second / JAR).unlink()
+    (second / JAR).symlink_to(first / JAR)
+
+    assert compare_builds(first, second) == [
+        f"{second / JAR} is missing or is not a regular file"
+    ]
+
+
+def test_missing_record_is_an_error(tmp_path: Path) -> None:
+    first = _record(tmp_path / "a")
+    (tmp_path / "b").mkdir()
+
+    with pytest.raises(ValueError, match="build-record"):
+        compare_builds(first, tmp_path / "b")
+
+
+def test_output_name_in_a_record_cannot_leave_the_directory(tmp_path: Path) -> None:
+    first = _record(tmp_path / "a")
+    second = _record(tmp_path / "b", outputs={"../a/x.jar": "1" * 64})
+
+    with pytest.raises(ValueError, match="invalid"):
+        compare_builds(first, second)

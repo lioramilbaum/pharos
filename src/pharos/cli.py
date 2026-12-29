@@ -6,6 +6,8 @@
 - `usage` writes the deps.dev usage snapshot for the tracked projects (#7).
 - `rank` ranks an affected list by the usage snapshot into a work queue (#7).
 - `baseline` builds and tests the pinned upstream version and compares its jar (#8).
+- `build` builds the release a release spec names, and writes its build record (#12).
+- `compare-builds` fails when the outputs of two builds differ (#12).
 """
 
 import argparse
@@ -24,8 +26,9 @@ from pharos.advisories import IngestError, collect, load_tracked, make_fetch
 from pharos.depsdev import fetch_usage, load_usage
 from pharos.models import MODELS, AffectedList
 from pharos.ranking import RankError
+from pharos.release import RECORD_NAME, compare_builds
 from pharos.stages.selection import build_queue
-from pharos.toolchain import BuildError, build_baseline
+from pharos.toolchain import BuildError, build_baseline, build_release
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -76,6 +79,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     baseline.add_argument("--output", type=Path, required=True)
     baseline.add_argument("--runs", type=int, default=3)
 
+    build = commands.add_parser(
+        "build", help="build a release from its spec, with a build record"
+    )
+    build.add_argument("--spec", type=Path, required=True)
+    build.add_argument("--work-dir", type=Path, required=True)
+    build.add_argument("--output-dir", type=Path, required=True)
+
+    compare = commands.add_parser(
+        "compare-builds", help="fail when the outputs of two builds differ"
+    )
+    compare.add_argument("first", type=Path)
+    compare.add_argument("second", type=Path)
+
     args = parser.parse_args(argv)
     if args.command == "baseline" and args.runs < 2:
         parser.error("--runs must be at least 2")
@@ -90,6 +106,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _rank(args.affected, args.usage, args.output)
     if args.command == "baseline":
         return _baseline(args.spec, args.work_dir, args.output, args.runs)
+    if args.command == "build":
+        return _build(args.spec, args.work_dir, args.output_dir)
+    if args.command == "compare-builds":
+        return _compare_builds(args.first, args.second)
 
     try:
         text = args.file.read_text(encoding="utf-8")
@@ -270,4 +290,42 @@ def _baseline(spec: Path, work_dir: Path, output: Path, runs: int) -> int:
         f"{len(tests.tests_by_class)} classes, {len(tests.failing)} failing, "
         f"{len(tests.flaky)} flaky, {len(tests.skipped)} skipped"
     )
+    return 0
+
+
+def _build(spec: Path, work_dir: Path, output_dir: Path) -> int:
+    """Build a release. The record is written last, so it means the build finished."""
+    try:
+        record = build_release(spec, work_dir, output_dir, fetch=make_fetch(None))
+    except (BuildError, IngestError) as exc:
+        print(
+            f"pharos: build failed, no build record was written: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    output = output_dir / RECORD_NAME
+    try:
+        _write_atomically(output, record.model_dump_json(indent=2) + "\n")
+    except OSError as exc:
+        print(f"pharos: cannot write {output}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+    print(
+        f"{output_dir}: {record.package} {record.version}, "
+        f"{len(record.outputs)} files, {len(record.dependencies)} dependencies"
+    )
+    return 0
+
+
+def _compare_builds(first: Path, second: Path) -> int:
+    """Exit 0 when the two builds are identical, else 1 with one line per difference."""
+    try:
+        differences = compare_builds(first, second)
+    except (OSError, ValueError) as exc:
+        print(f"pharos: cannot compare the builds: {exc}", file=sys.stderr)
+        return 1
+    for line in differences:
+        print(f"pharos: {line}", file=sys.stderr)
+    if differences:
+        return 1
+    print(f"{first} and {second}: the files and dependencies are identical")
     return 0

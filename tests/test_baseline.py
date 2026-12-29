@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from pharos.baseline import classify, compare_jars, read_results
-from pharos.models import ArtifactRef, ExpectedDifference
+from pharos.models import ArtifactRef, ChangedEntry, ExpectedDifference
 
 NOTICE = "META-INF/notice.txt"
 RULE = ExpectedDifference(
@@ -282,3 +282,42 @@ def test_duplicate_entry_names_are_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="duplicate"):
         compare_jars(built, published, REFERENCE, [])
+
+
+FIXED = ChangedEntry(path="a/A.class", reason="The fix.")
+
+
+def test_listed_changed_binary_entry_is_expected(tmp_path: Path) -> None:
+    built = _jar(tmp_path / "built.jar", {"a/A.class": CLASS + b"!"})
+    published = _jar(tmp_path / "pub.jar", {"a/A.class": CLASS})
+
+    result = compare_jars(built, published, REFERENCE, [], changed=[FIXED])
+
+    assert result.matches
+    assert [(d.path, d.expected, d.reason) for d in result.differences] == [
+        ("a/A.class", True, "The fix.")
+    ]
+
+
+def test_unlisted_changed_entry_is_still_unexpected(tmp_path: Path) -> None:
+    built = _jar(tmp_path / "built.jar", {"a/B.class": CLASS + b"!"})
+    published = _jar(tmp_path / "pub.jar", {"a/B.class": CLASS})
+
+    result = compare_jars(built, published, REFERENCE, [], changed=[FIXED])
+
+    assert not result.matches
+
+
+@pytest.mark.parametrize("side", ["only_built", "only_published"])
+def test_listed_entry_that_is_added_or_removed_is_unexpected(
+    tmp_path: Path, side: str
+) -> None:
+    both = {"a/B.class": CLASS}
+    more = {**both, "a/A.class": CLASS}
+    built = _jar(tmp_path / "built.jar", more if side == "only_built" else both)
+    published = _jar(tmp_path / "pub.jar", both if side == "only_built" else more)
+
+    result = compare_jars(built, published, REFERENCE, [], changed=[FIXED])
+
+    assert not result.matches
+    assert [(d.kind, d.expected) for d in result.differences] == [(side, False)]

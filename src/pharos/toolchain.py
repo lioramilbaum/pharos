@@ -1,4 +1,5 @@
-"""Build and test one upstream version in pinned containers (#8).
+"""Build and test one upstream version in pinned containers (#8), and build a
+release of a fixed one (#12).
 
 build_baseline() works through the phases of a build spec and returns a BuildBaseline.
 
@@ -14,6 +15,11 @@ capabilities, no host environment and a memory limit. Build and Test run without
 network and with Gradle's remote build cache off, so the output is compiled here and
 not downloaded. The work directory must be empty. It is never deleted, so every
 baseline starts from a clean Gradle cache and keeps its logs and reports.
+
+build_release() uses the same source, tool, prepare and build phases, with the pins of
+the toolchain spec and the patched source of a release spec, on the platform that spec
+names. It runs no tests. It records the SHA-256 of what was built and of every
+downloaded dependency, and returns a BuildRecord.
 """
 
 import contextlib
@@ -32,11 +38,25 @@ from pathlib import Path
 from typing import NamedTuple
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from pharos.advisories import Fetch
 from pharos.baseline import Outcomes, classify, compare_jars, read_results
-from pharos.models import ArtifactComparison, ArtifactRef, BuildBaseline, BuildSpec
+from pharos.models import (
+    ArtifactComparison,
+    ArtifactRef,
+    BuildBaseline,
+    BuildRecord,
+    BuildSpec,
+    ChangedEntry,
+    ReleaseSpec,
+)
+from pharos.release import (
+    check_release_jar,
+    dependency_hashes,
+    expected_version_differences,
+    release_init_script,
+)
 
 MEMORY = "6g"
 # Gradle runs one worker per CPU by default. Here that is 8, each test worker has a 1 GB
@@ -49,6 +69,7 @@ TOOL = "/tool"
 SOURCE = "/work"
 GRADLE_HOME = "/gradle-home"
 INIT_SCRIPT = "resolve.init.gradle"
+RELEASE_INIT_SCRIPT = "release.init.gradle"
 JAR_MEDIA_TYPE = "application/java-archive"
 # Seconds. The phase limits add up to 12,300 s (205 minutes), under the 240-minute job
 # limit in baseline.yml, so Pharos stops a hung phase itself and the log upload still
@@ -96,7 +117,7 @@ allprojects {
 
 
 class BuildError(Exception):
-    """The baseline could not be built or tested. Nothing is written."""
+    """The baseline or the release could not be built or tested. Nothing is written."""
 
 
 class Result(NamedTuple):
@@ -135,8 +156,8 @@ def run_process(args: Sequence[str], timeout: float, log: Path) -> Result:
     return Result(completed.returncode, text)
 
 
-def load_spec(path: Path) -> BuildSpec:
-    """Read and validate a build spec."""
+def _load_yaml[Model: BaseModel](path: Path, model: type[Model]) -> Model:
+    """Read a YAML file and validate it against model."""
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -146,9 +167,19 @@ def load_spec(path: Path) -> BuildSpec:
     except yaml.YAMLError as exc:
         raise BuildError(f"{path} is not valid YAML") from exc
     try:
-        return BuildSpec.model_validate(data)
+        return model.model_validate(data)
     except ValidationError as exc:
         raise BuildError(f"{path} is invalid: {exc}") from exc
+
+
+def load_spec(path: Path) -> BuildSpec:
+    """Read and validate a build spec."""
+    return _load_yaml(path, BuildSpec)
+
+
+def load_release_spec(path: Path) -> ReleaseSpec:
+    """Read and validate a release spec."""
+    return _load_yaml(path, ReleaseSpec)
 
 
 def gradle_command(
@@ -457,7 +488,12 @@ def _gradle(
 
 
 def _build(
-    runner: Runner, spec: BuildSpec, work: Path, platform: str, copy: Path
+    runner: Runner,
+    spec: BuildSpec,
+    work: Path,
+    platform: str,
+    copy: Path,
+    extra: Sequence[str] = (),
 ) -> Path:
     """Build the jar in the second copy, with no network, and return its path."""
     result = _gradle(
@@ -471,6 +507,7 @@ def _build(
         timeout=BUILD_TIMEOUT,
         offline=True,
         network="none",
+        extra=extra,
     )
     _require(result, "build", work / "logs" / "build.log")
     artifact = copy / spec.artifact_path
@@ -480,7 +517,11 @@ def _build(
 
 
 def _compare(
-    spec: BuildSpec, built: Path, fetch: Fetch, work: Path
+    spec: BuildSpec,
+    built: Path,
+    fetch: Fetch,
+    work: Path,
+    changed: Sequence[ChangedEntry] = (),
 ) -> ArtifactComparison:
     """Download the published jar, check its pinned hash, and compare the two."""
     body = fetch(spec.published_url, None).body
@@ -495,7 +536,9 @@ def _compare(
         uri=spec.published_url, sha256=spec.published_sha256, media_type=JAR_MEDIA_TYPE
     )
     try:
-        return compare_jars(built, published, reference, spec.expected_differences)
+        return compare_jars(
+            built, published, reference, spec.expected_differences, changed
+        )
     except (ValueError, zipfile.BadZipFile) as exc:
         raise BuildError(f"cannot compare the jar: {exc}") from exc
 
@@ -622,6 +665,24 @@ def _test_run(
     return outcomes
 
 
+def _setup(
+    runner: Runner, spec: BuildSpec, work: Path, platform: str | None = None
+) -> tuple[str, str]:
+    """Pull the image, then fetch the source and Gradle into the work directory.
+
+    Returns the platform and the JDK version. The platform is the Docker server's
+    unless one is given. The server is asked either way, to check that Docker runs.
+    """
+    log = work / "logs" / "setup.log"
+    server = _server_platform(runner, log)
+    platform = platform or server
+    _pull_image(runner, spec, platform, log)
+    java = _java_version(runner, spec, platform, log)
+    _fetch_source(runner, spec, work)
+    _fetch_tool(runner, spec, work, platform)
+    return platform, java
+
+
 def build_baseline(
     spec_path: Path,
     work: Path,
@@ -639,12 +700,7 @@ def build_baseline(
     spec_sha256 = hashlib.sha256(spec_path.read_bytes()).hexdigest()
     work = work.absolute()
     _start_work_dir(work)
-    setup = work / "logs" / "setup.log"
-    platform = _server_platform(runner, setup)
-    _pull_image(runner, spec, platform, setup)
-    java = _java_version(runner, spec, platform, setup)
-    _fetch_source(runner, spec, work)
-    _fetch_tool(runner, spec, work, platform)
+    platform, java = _setup(runner, spec, work)
 
     prepare = work / "source" / "prepare"
     build = work / "source" / "build"
@@ -682,3 +738,137 @@ def build_baseline(
         artifact=artifact,
         tests=classify(outcomes),
     )
+
+
+def _built_outputs(release: ReleaseSpec, copy: Path) -> list[tuple[Path, str]]:
+    """The built files and their Maven names, all checked to be in the source copy.
+
+    Upstream code wrote them, so a symlink, which could name a file on the host, is
+    refused.
+    """
+    outputs: list[tuple[Path, str]] = []
+    for output in release.outputs:
+        path = copy / output.path
+        if not path.exists() and not path.is_symlink():
+            raise BuildError(f"the build did not produce {output.path}")
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or not path.resolve().is_relative_to(copy.resolve())
+        ):
+            raise BuildError(f"{output.path} is not a regular file in the source")
+        outputs.append((path, output.name))
+    return outputs
+
+
+def _build_release(
+    spec_path: Path,
+    work: Path,
+    output: Path,
+    *,
+    fetch: Fetch,
+    runner: Runner,
+) -> BuildRecord:
+    release = load_release_spec(spec_path)
+    toolchain_path = spec_path.parent / release.toolchain
+    toolchain = load_spec(toolchain_path)
+    if (release.package, release.base_version) != (
+        toolchain.package,
+        toolchain.version,
+    ):
+        raise BuildError(
+            f"{spec_path} does not match {toolchain_path}: the package and the base "
+            "version must be the same"
+        )
+    spec_sha256 = hashlib.sha256(spec_path.read_bytes()).hexdigest()
+    toolchain_sha256 = hashlib.sha256(toolchain_path.read_bytes()).hexdigest()
+    jar_path = next(o.path for o in release.outputs if o.name == release.jar_name)
+    # The pins stay those of the toolchain spec. Only the source and what is built from
+    # it change.
+    spec = toolchain.model_copy(
+        update={
+            "source_repository": release.source_repository,
+            "source_commit": release.source_commit,
+            "prepare_tasks": release.tasks,
+            "build_tasks": release.tasks,
+            "artifact_path": jar_path,
+            "expected_differences": expected_version_differences(release),
+        }
+    )
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise BuildError(f"{output} is not an empty directory; use a new one")
+    _start_work_dir(work)
+    platform, java = _setup(runner, spec, work, release.platform)
+    (work / "tool" / RELEASE_INIT_SCRIPT).write_text(
+        release_init_script(release), encoding="utf-8"
+    )
+    init = ["-I", f"{TOOL}/{RELEASE_INIT_SCRIPT}"]
+
+    prepared = _gradle(
+        runner,
+        spec,
+        work,
+        platform,
+        phase="prepare",
+        source=work / "source" / "prepare",
+        tasks=spec.prepare_tasks,
+        timeout=PREPARE_TIMEOUT,
+        offline=False,
+        network=None,
+        extra=init,
+    )
+    _require(prepared, "prepare", work / "logs" / "prepare.log")
+    # Hashed now, before upstream code runs again and could change the cache.
+    dependencies = dependency_hashes(work / "gradle-home")
+
+    copy = work / "source" / "build"
+    built = _build(runner, spec, work, platform, copy, extra=init)
+    files = _built_outputs(release, copy)
+    comparison = _compare(spec, built, fetch, work, release.changed_entries)
+    check_release_jar(release, comparison)
+
+    output.mkdir(parents=True, exist_ok=True)
+    hashes: dict[str, str] = {}
+    for path, name in files:
+        target = output / name
+        shutil.copyfile(path, target)
+        hashes[name] = hashlib.sha256(target.read_bytes()).hexdigest()
+    return BuildRecord(
+        package=release.package,
+        version=release.version,
+        source_repository=release.source_repository,
+        source_commit=release.source_commit,
+        spec_sha256=spec_sha256,
+        toolchain_sha256=toolchain_sha256,
+        image=spec.image,
+        platform=platform,
+        java_version=java,
+        gradle_version=spec.gradle_version,
+        outputs=hashes,
+        dependencies=dependencies,
+    )
+
+
+def build_release(
+    spec_path: Path,
+    work: Path,
+    output: Path,
+    *,
+    fetch: Fetch,
+    runner: Runner = run_process,
+) -> BuildRecord:
+    """Build the release a spec names, copy its files to output and return the record.
+
+    Raises BuildError when a step or a check fails. The work directory is then kept for
+    inspection. The record itself is not written here.
+    """
+    try:
+        return _build_release(
+            spec_path,
+            work.absolute(),
+            output.absolute(),
+            fetch=fetch,
+            runner=runner,
+        )
+    except (OSError, ValueError) as exc:
+        raise BuildError(str(exc)) from exc

@@ -1,0 +1,205 @@
+"""Checks for the release build (#12). No Docker and no network.
+
+release_init_script() is the Gradle init script that makes the build reproducible and
+sets the Pharos version. check_release_jar() limits how the built jar may differ from
+the published one. dependency_hashes() records what Gradle downloaded, and
+compare_builds() compares the output directories of two builds.
+"""
+
+import hashlib
+import os
+import re
+from collections.abc import Mapping
+from pathlib import Path
+
+from pharos.models import (
+    ArtifactComparison,
+    BuildRecord,
+    ExpectedDifference,
+    ReleaseSpec,
+)
+
+RECORD_NAME = "build-record.json"
+# Where Gradle keeps the downloaded files, inside its home directory.
+DEPENDENCY_FILES = "caches/modules-2/files-2.1"
+
+# Groovy has its own $ and braces, so the values replace markers instead of being
+# formatted in. The version is set on one project only: gradle.properties holds it for
+# every module, and the POM must keep asking for the upstream versions of the others.
+# It is set in projectsLoaded, because in beforeProject the manifest and the notice
+# still had the upstream version.
+_INIT_SCRIPT = r"""gradle.projectsLoaded { it.rootProject.project("@PROJECT@").version = "@VERSION@" }
+allprojects {
+    tasks.withType(AbstractArchiveTask).configureEach {
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+    }
+    tasks.withType(Javadoc).configureEach { options.noTimestamp = true }
+}
+gradle.projectsEvaluated {
+    rootProject.project("@PROJECT@").tasks.named("jar").configure {
+        eachFile { d ->
+            if (d.path == "META-INF/notice.txt") {
+                d.filter { String l -> l.replaceAll('2002-(\\d{4}|\\$\\{copyright\\})', '2002-@YEAR@') }
+            }
+        }
+    }
+}
+"""  # noqa: E501
+
+
+def release_init_script(spec: ReleaseSpec) -> str:
+    """The init script, passed with -I in both phases. The source is not changed."""
+    return (
+        _INIT_SCRIPT.replace("@PROJECT@", spec.project)
+        .replace("@VERSION@", spec.version)
+        .replace("@YEAR@", str(spec.copyright_year))
+    )
+
+
+def expected_version_differences(spec: ReleaseSpec) -> tuple[ExpectedDifference, ...]:
+    """Allow only the Pharos suffix, after the base version, in version-only entries."""
+    suffix = spec.version.removeprefix(spec.base_version)
+    pattern = f"(?<={re.escape(spec.base_version)}){re.escape(suffix)}"
+    return tuple(
+        ExpectedDifference(
+            path=path, pattern=pattern, reason="Only the version text differs."
+        )
+        for path in spec.version_only_entries
+    )
+
+
+def check_release_jar(spec: ReleaseSpec, comparison: ArtifactComparison) -> None:
+    """Raise ValueError unless exactly the listed entries differ, in the allowed way.
+
+    A listed entry that does not differ is an error too: the jar then lacks the fix, or
+    was not built with the Pharos version.
+    """
+    unexpected = [d.path for d in comparison.differences if not d.expected]
+    if unexpected:
+        raise ValueError(f"unexpected differences in {', '.join(unexpected)}")
+    listed = [*spec.version_only_entries]
+    listed += [entry.path for entry in spec.changed_entries]
+    differing = {difference.path for difference in comparison.differences}
+    same = [path for path in listed if path not in differing]
+    if same:
+        raise ValueError(f"entries that must differ do not differ: {', '.join(same)}")
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _unlisted(error: OSError) -> None:
+    # os.walk skips a directory it cannot list, which would leave its files unrecorded.
+    # A missing cache is not one of these: it is reported as having no files.
+    if isinstance(error, FileNotFoundError):
+        return
+    raise ValueError(f"cannot list {error.filename}: {error.strerror}") from error
+
+
+def dependency_hashes(gradle_home: Path) -> dict[str, str]:
+    """The SHA-256 of every dependency file in the Gradle cache, by relative path.
+
+    Upstream code can write to the cache, so a symlink is refused rather than followed.
+    An empty result is refused too, so that two builds cannot agree on nothing.
+    """
+    root = gradle_home / DEPENDENCY_FILES
+    if root.resolve() != gradle_home.resolve() / DEPENDENCY_FILES:
+        raise ValueError(f"{root} is reached through a symlink")
+    hashes: dict[str, str] = {}
+    for directory, directories, files in os.walk(root, onerror=_unlisted):
+        for name in [*directories, *files]:
+            path = Path(directory) / name
+            if path.is_symlink():
+                raise ValueError(f"{path} is a symlink")
+        for name in files:
+            path = Path(directory) / name
+            if not path.is_file():
+                raise ValueError(f"{path} is not a regular file")
+            hashes[path.relative_to(root).as_posix()] = _sha256(path)
+    if not hashes:
+        raise ValueError(f"there are no dependency files in {root}")
+    return dict(sorted(hashes.items()))
+
+
+def _regular_file(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
+
+
+def _load_record(directory: Path) -> BuildRecord:
+    path = directory / RECORD_NAME
+    if not _regular_file(path):
+        raise ValueError(f"cannot read {path}: it is missing or not a regular file")
+    try:
+        return BuildRecord.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path} is invalid: {exc}") from exc
+
+
+def _check_files(
+    directory: Path, record: BuildRecord
+) -> tuple[list[str], dict[str, str]]:
+    """Check that the directory holds exactly the recorded files, with their hashes.
+
+    Returns the problems, and the hash of each recorded file that is there.
+    """
+    lines = [
+        f"{path} is not in its build record"
+        for path in sorted(directory.iterdir())
+        if path.name != RECORD_NAME and path.name not in record.outputs
+    ]
+    hashes: dict[str, str] = {}
+    for name, digest in sorted(record.outputs.items()):
+        path = directory / name
+        if not _regular_file(path):
+            lines.append(f"{path} is missing or is not a regular file")
+            continue
+        hashes[name] = _sha256(path)
+        if hashes[name] != digest:
+            lines.append(f"{path} does not match its build record")
+    return lines, hashes
+
+
+def _differing(
+    kind: str, first: Mapping[str, str], second: Mapping[str, str]
+) -> list[str]:
+    lines: list[str] = []
+    for name in sorted(first.keys() | second.keys()):
+        if name not in second:
+            lines.append(f"{kind} {name} is only in the first build")
+        elif name not in first:
+            lines.append(f"{kind} {name} is only in the second build")
+        elif first[name] != second[name]:
+            lines.append(f"{kind} {name} differs")
+    return lines
+
+
+def compare_builds(first: Path, second: Path) -> list[str]:
+    """One line for every way two build outputs differ. An empty list means identical.
+
+    The files are hashed again, so a record is never trusted for its own outputs.
+    Raises ValueError or OSError when a directory or record cannot be read.
+    """
+    left = _load_record(first)
+    right = _load_record(second)
+    left_lines, left_hashes = _check_files(first, left)
+    right_lines, right_hashes = _check_files(second, right)
+    lines = left_lines + right_lines
+    # A recorded file that is missing is reported above, and not a second time here.
+    missing = (left.outputs.keys() & right.outputs.keys()) - (
+        left_hashes.keys() & right_hashes.keys()
+    )
+    lines += _differing(
+        "output",
+        {name: h for name, h in left_hashes.items() if name not in missing},
+        {name: h for name, h in right_hashes.items() if name not in missing},
+    )
+    lines += _differing("dependency", left.dependencies, right.dependencies)
+    for field in BuildRecord.model_fields:
+        if field in ("outputs", "dependencies"):
+            continue
+        if getattr(left, field) != getattr(right, field):
+            lines.append(f"build record field {field} differs")
+    return lines

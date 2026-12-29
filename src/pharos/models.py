@@ -24,6 +24,7 @@ from pydantic import (
 
 PACKAGE_PATTERN = r"^[A-Za-z0-9_.\-]+:[A-Za-z0-9_.\-]+$"
 VERSION_PATTERN = r"^[0-9A-Za-z][0-9A-Za-z._+\-]{0,127}$"
+PHAROS_VERSION_PATTERN = r"^.+\.[1-9][0-9]*-pharos$"
 Severity = Literal["low", "medium", "high", "critical"]
 # Lowest first. Ranking and the advisory merge both compare severities with this.
 SEVERITY_ORDER: tuple[Severity, ...] = ("low", "medium", "high", "critical")
@@ -202,7 +203,7 @@ class SignedBuild(PharosModel):
     schema_version: Literal[1] = 1
     work_item_id: str = Field(min_length=1)
     source_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
-    version: str = Field(pattern=r"^.+-pharos\.[1-9][0-9]*$")
+    version: str = Field(pattern=PHAROS_VERSION_PATTERN)
     artifacts: tuple[SignedArtifact, ...] = Field(min_length=1)
     sbom: ArtifactRef
     vex: ArtifactRef
@@ -214,7 +215,7 @@ class Publication(PharosModel):
 
     schema_version: Literal[1] = 1
     work_item_id: str = Field(min_length=1)
-    version: str = Field(pattern=r"^.+-pharos\.[1-9][0-9]*$")
+    version: str = Field(pattern=PHAROS_VERSION_PATTERN)
     repository_url: HttpUrl
     osv_advisory_id: str = Field(pattern=r"^\S+$")
     osv_advisory_url: HttpUrl
@@ -439,6 +440,115 @@ class BuildSpec(PharosModel):
         return self
 
 
+PROJECT_PATTERN = r"^:[A-Za-z0-9_\-]+$"
+# A plain file name, so a name in a build record cannot leave its directory.
+FILE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._+\-]*$"
+
+
+class ChangedEntry(PharosModel):
+    """A jar entry whose content is meant to differ from the published one, and why."""
+
+    path: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
+class ReleaseOutput(PharosModel):
+    """A file the release build makes, and its name in a Maven repository."""
+
+    path: str = Field(min_length=1)
+    name: str = Field(pattern=FILE_NAME_PATTERN)
+
+    @field_validator("path")
+    @classmethod
+    def _inside_the_tree(cls, path: str) -> str:
+        parsed = PurePosixPath(path)
+        if parsed.is_absolute() or ".." in parsed.parts:
+            raise ValueError("an output path is relative and must not contain '..'")
+        return path
+
+
+class ReleaseSpec(PharosModel):
+    """One committed release spec (#12). Configuration, not a stage output.
+
+    The image, Gradle and the published jar are pinned by the toolchain spec that
+    toolchain names, relative to this spec's directory. This spec adds the patched
+    source and what the release build makes from it.
+    """
+
+    package: str = Field(pattern=PACKAGE_PATTERN)
+    base_version: str = Field(pattern=VERSION_PATTERN)
+    release: int = Field(ge=1)
+    toolchain: str = Field(min_length=1)
+    source_repository: str = Field(pattern=HTTPS_PATTERN)
+    source_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    platform: str = Field(pattern=r"^[a-z0-9]+/[a-z0-9]+$")
+    # It is written into a Groovy init script, so its characters are restricted.
+    project: str = Field(pattern=PROJECT_PATTERN)
+    copyright_year: int = Field(ge=1000, le=9999)
+    tasks: tuple[Annotated[str, Field(pattern=TASK_PATTERN)], ...] = Field(min_length=1)
+    outputs: tuple[ReleaseOutput, ...] = Field(min_length=1)
+    version_only_entries: tuple[Annotated[str, Field(min_length=1)], ...] = ()
+    changed_entries: tuple[ChangedEntry, ...] = ()
+
+    @property
+    def version(self) -> str:
+        return pharos_version(self.base_version, self.release)
+
+    @property
+    def jar_name(self) -> str:
+        """The name of the main jar, which is compared with the published one."""
+        return f"{self.package.partition(':')[2]}-{self.version}.jar"
+
+    @model_validator(mode="after")
+    def _outputs_are_consistent(self) -> "ReleaseSpec":
+        names = [output.name for output in self.outputs]
+        if len(set(names)) != len(names):
+            raise ValueError("output names must be unique")
+        prefix = self.jar_name.removesuffix(".jar")
+        if not all(name.startswith(prefix) for name in names):
+            raise ValueError(f"every output name must start with {prefix!r}")
+        if self.jar_name not in names:
+            raise ValueError(f"the outputs must include {self.jar_name!r}")
+        return self
+
+    @model_validator(mode="after")
+    def _entries_named_once(self) -> "ReleaseSpec":
+        paths = [*self.version_only_entries]
+        paths += [entry.path for entry in self.changed_entries]
+        if len(set(paths)) != len(paths):
+            raise ValueError("version_only_entries and changed_entries must not repeat")
+        return self
+
+
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class BuildRecord(PharosModel):
+    """Output of `pharos build` (#12): what was built, from what, and the hashes.
+
+    It has no timestamp, so the records of two builds can be compared in full.
+    toolchain_sha256 is recorded because the release spec only refers to the pins.
+    """
+
+    schema_version: Literal[1] = 1
+    package: str = Field(pattern=PACKAGE_PATTERN)
+    version: str = Field(pattern=PHAROS_VERSION_PATTERN)
+    source_repository: str = Field(pattern=HTTPS_PATTERN)
+    source_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    spec_sha256: Sha256
+    toolchain_sha256: Sha256
+    image: str = Field(pattern=IMAGE_PATTERN)
+    platform: str = Field(pattern=r"^[a-z0-9]+/[a-z0-9]+$")
+    java_version: str = Field(min_length=1)
+    gradle_version: str = Field(pattern=VERSION_PATTERN)
+    # By output file name.
+    outputs: dict[Annotated[str, Field(pattern=FILE_NAME_PATTERN)], Sha256] = Field(
+        min_length=1
+    )
+    # By path inside the Gradle cache's files directory.
+    dependencies: dict[str, Sha256] = Field(min_length=1)
+
+
 class EntryDifference(PharosModel):
     """One jar entry that differs between the build and Maven Central."""
 
@@ -544,10 +654,10 @@ class BuildBaseline(PharosModel):
 
 
 def pharos_version(base_version: str, n: int) -> str:
-    """Return the n-th Pharos version of base_version, e.g. 2.17.1-pharos.1."""
+    """Return the n-th Pharos version of base_version, e.g. 2.17.1.1-pharos."""
     if n < 1:
         raise ValueError("n must be at least 1")
-    return f"{base_version}-pharos.{n}"
+    return f"{base_version}.{n}-pharos"
 
 
 MODELS: dict[str, type[BaseModel]] = {
@@ -562,4 +672,5 @@ MODELS: dict[str, type[BaseModel]] = {
     "affected-list": AffectedList,
     "usage-snapshot": UsageSnapshot,
     "build-baseline": BuildBaseline,
+    "build-record": BuildRecord,
 }
