@@ -28,6 +28,9 @@ DEPENDENCY_FILES = "caches/modules-2/files-2.1"
 # every module, and the POM must keep asking for the upstream versions of the others.
 # It is set in projectsLoaded, because in beforeProject the manifest and the notice
 # still had the upstream version.
+# The javadoc sources are sorted because javadoc keeps their order for entries with
+# equal names, and the file system's order, which Gradle passes on, differs between
+# hosts.
 _INIT_SCRIPT = r"""gradle.projectsLoaded { it.rootProject.project("@PROJECT@").version = "@VERSION@" }
 allprojects {
     tasks.withType(AbstractArchiveTask).configureEach {
@@ -43,6 +46,9 @@ gradle.projectsEvaluated {
                 d.filter { String l -> l.replaceAll('2002-(\\d{4}|\\$\\{copyright\\})', '2002-@YEAR@') }
             }
         }
+    }
+    rootProject.project("@PROJECT@").tasks.withType(Javadoc).configureEach { t ->
+        t.source = t.project.files(t.source.files.sort { it.path })
     }
 }
 """  # noqa: E501
