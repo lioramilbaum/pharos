@@ -56,6 +56,7 @@ stage 6, after Build and sign (4) and Publish (5).
 | Regression test (#9) | One short test in Spring's own `DataBinderTests`, in the fork next to the fix, and part of the upstream pull request | The upstream suite passes on 5.3.39 although the vulnerability is there, so a new test is needed. General tooling that finds fix commits and checks tests is not needed for one CVE. |
 | Approval (#5, #11) | A bot account opens each fix's pull request. It merges only when CI is green and a maintainer has approved it | GitHub does not let authors approve their own pull requests, and GOVERNANCE.md requires a reviewer who did not write the fix. |
 | Provenance (#12) | GitHub artifact attestations, from a reusable workflow | It is built into GitHub Actions, where the builds run, and signs through Sigstore, so there are no signing keys to manage. [GitHub's documentation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) says attestations give SLSA Build Level 2, and that a reusable workflow can reach Level 3. |
+| Signatures (#13) | GitHub artifact attestations are the signatures. The provenance, the SBOM and the VEX file are each attested for every file of the release | An attestation is a Sigstore signature over the names and digests of the files, so one tool signs and verifies everything. |
 | Package store (#14) | A static HTTPS site on a domain the project's owner controls. Planned address: `https://pharos.lioramilbaum.com` | GitHub Packages [needs an access token even for public packages](https://docs.github.com/en/enterprise-server@latest/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry). Owning the domain lets the host change later. |
 
 ### Version format
@@ -127,6 +128,8 @@ into the containers that run upstream code.
   fork, so the fix would live in two places.
 - **`slsa-github-generator`,** named in ADR 0001. GitHub artifact attestations
   need no extra tool.
+- **A separate cosign signature for each file.** It would add a second tool, and prove
+  nothing that the attestations do not.
 - **Switching to a CVE that upstream still accepts fixes for.** The maintainer
   chose to stay with the 5.3 target.
 - **Deleting retired packages.** It would break builds that pin them.

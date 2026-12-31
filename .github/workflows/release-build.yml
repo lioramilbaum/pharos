@@ -1,6 +1,7 @@
 name: Release build
 
-# Builds the release twice on separate runners, compares the results and attests them (#12).
+# Builds the release twice on separate runners, compares the results (#12), signs them with
+# their provenance, SBOM and VEX as attestations, and verifies the signatures (#13).
 # It publishes nothing. It takes no inputs, so a caller cannot change what is built.
 
 on:
@@ -107,12 +108,81 @@ jobs:
             echo "::error::Not attested: the files above differ (< compared, > downloaded)."
             exit 1
           fi
-      - id: attest
+      # Each attestation is a Sigstore signature over the names and digests of all files.
+      - id: provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: release/*
+      - id: sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*
+          sbom-path: release/spring-context-5.3.39.1-pharos.cdx.json
+      - id: vex
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: release/spring-context-5.3.39.1-pharos.vex.json
+      - name: Put the three attestations in one file
+        shell: bash
+        env:
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
+          SBOM: ${{ steps.sbom.outputs.bundle-path }}
+          VEX: ${{ steps.vex.outputs.bundle-path }}
+        run: cat -- "$PROVENANCE" "$SBOM" "$VEX" > attestations.jsonl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-attestation
-          path: ${{ steps.attest.outputs.bundle-path }}
+          path: attestations.jsonl
           if-no-files-found: error
+
+  # Cannot sign or write. Like attest, it runs only the runner's own tools.
+  verify:
+    needs: [compare, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-build-1
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-attestation
+          path: attestation
+      - name: Verify the signature, the SBOM and the VEX of each file
+        working-directory: release
+        shell: bash
+        env:
+          COMPARED: ${{ needs.compare.outputs.checksums }}
+          GH_TOKEN: ${{ github.token }}
+          SBOM: spring-context-5.3.39.1-pharos.cdx.json
+          VEX: spring-context-5.3.39.1-pharos.vex.json
+        run: |
+          shopt -s dotglob
+          trap 'echo "::error::Not verified: see the message above."' ERR
+          # Prints what the attestation of this type says about the file.
+          signed() {
+            gh attestation verify "$1" \
+              --bundle ../attestation/attestations.jsonl \
+              --predicate-type "$2" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-build.yml" \
+              --source-ref refs/heads/main \
+              --source-digest "$GITHUB_SHA" \
+              --deny-self-hosted-runners \
+              --format json --jq '.[].verificationResult.statement.predicate' | jq -cS .
+          }
+          diff <(echo "$COMPARED") <(sha256sum -- *)
+          sbom="$(jq -cS . "$SBOM")"
+          vex="$(jq -cS . "$VEX")"
+          for file in *; do
+            provenance="$(signed "$file" https://slsa.dev/provenance/v1)"
+            [ -n "$provenance" ]
+            signed_sbom="$(signed "$file" https://cyclonedx.org/bom)"
+            diff <(echo "$sbom") <(echo "$signed_sbom")
+            signed_vex="$(signed "$file" https://openvex.dev/ns/v0.2.0)"
+            diff <(echo "$vex") <(echo "$signed_vex")
+            echo "$file: the provenance, the SBOM and the VEX are signed"
+          done
