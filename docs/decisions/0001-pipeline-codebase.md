@@ -109,7 +109,7 @@ A `WorkItem` identifies one vulnerability in one version line of one package.
 Its `id` (`maven:<groupId>:<artifactId>@<line>:<vulnerability>`) is derived
 from its fields, so it is deterministic and can serve as the LangGraph thread
 id. It carries `base_version` (for example `2.17.1`), the version that the
-`-pharos.N` suffix is appended to, so the stages do not have to infer it from
+`.<N>-pharos` suffix is appended to, so the stages do not have to infer it from
 the version line.
 
 Rules that apply to every model:
@@ -138,7 +138,7 @@ Rules that apply to every model:
   `BaseException` subclasses such as `KeyboardInterrupt`.
 
 The version suffix is a function, `pharos_version(base_version, n)`, giving
-`2.17.1-pharos.1`. Models require the `-pharos.N` suffix on signed builds and
+`2.17.1.1-pharos`. Models require the `.<N>-pharos` suffix on signed builds and
 publications.
 
 Tests and fixtures that pin these rules are in
