@@ -518,6 +518,15 @@ class ReleaseSpec(PharosModel):
         """The name of the main jar, which is compared with the published one."""
         return f"{self.package.partition(':')[2]}-{self.version}.jar"
 
+    @property
+    def pom_name(self) -> str:
+        return self.jar_name.removesuffix(".jar") + ".pom"
+
+    @property
+    def sbom_name(self) -> str:
+        """Not one of the outputs: Pharos writes the SBOM, not the upstream build."""
+        return self.jar_name.removesuffix(".jar") + ".cdx.json"
+
     @model_validator(mode="after")
     def _outputs_are_consistent(self) -> "ReleaseSpec":
         names = [output.name for output in self.outputs]
@@ -528,8 +537,10 @@ class ReleaseSpec(PharosModel):
         known = {prefix + suffix for suffix in OUTPUT_SUFFIXES}
         if not known.issuperset(names):
             raise ValueError(f"the output names must be among {sorted(known)}")
-        if self.jar_name not in names:
-            raise ValueError(f"the outputs must include {self.jar_name!r}")
+        # The SBOM is made from these two.
+        for name in (self.jar_name, self.pom_name):
+            if name not in names:
+                raise ValueError(f"the outputs must include {name!r}")
         for output in self.outputs:
             if (output.published_sha256 is None) != (output.name == self.jar_name):
                 raise ValueError(
