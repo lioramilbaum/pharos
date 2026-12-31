@@ -5,6 +5,8 @@ package: org.springframework:spring-context
 base_version: 5.3.39
 release: 1
 toolchain: ../../../toolchains/org.springframework/spring-context/5.3.39.yaml
+# The SHA-256 of every file Gradle may download. The build fails on any other file.
+dependencies: 5.3.39.1-pharos.dependencies.json
 # The reviewed merge of the CVE-2024-38820 fix and its test. The build fails unless the
 # commit is on source_branch in source_repository.
 source_repository: https://github.com/pharos-forks/spring-framework

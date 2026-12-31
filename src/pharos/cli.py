@@ -7,6 +7,7 @@
 - `rank` ranks an affected list by the usage snapshot into a work queue (#7).
 - `baseline` builds and tests the pinned upstream version and compares its jar (#8).
 - `build` builds the release a release spec names, and writes its build record (#12).
+- `pin-dependencies` lists what a release build downloads, for a person to review (#52).
 - `compare-builds` fails when the outputs of two builds differ (#12).
 """
 
@@ -28,7 +29,12 @@ from pharos.models import MODELS, AffectedList
 from pharos.ranking import RankError
 from pharos.release import RECORD_NAME, compare_builds
 from pharos.stages.selection import build_queue
-from pharos.toolchain import BuildError, build_baseline, build_release
+from pharos.toolchain import (
+    BuildError,
+    build_baseline,
+    build_release,
+    pin_dependencies,
+)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -86,6 +92,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     build.add_argument("--work-dir", type=Path, required=True)
     build.add_argument("--output-dir", type=Path, required=True)
 
+    pin = commands.add_parser(
+        "pin-dependencies",
+        help="list the files a release build downloads, for a person to review",
+    )
+    pin.add_argument("--spec", type=Path, required=True)
+    pin.add_argument("--work-dir", type=Path, required=True)
+    pin.add_argument("--output", type=Path, required=True)
+
     compare = commands.add_parser(
         "compare-builds", help="fail when the outputs of two builds differ"
     )
@@ -108,6 +122,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _baseline(args.spec, args.work_dir, args.output, args.runs)
     if args.command == "build":
         return _build(args.spec, args.work_dir, args.output_dir)
+    if args.command == "pin-dependencies":
+        return _pin_dependencies(args.spec, args.work_dir, args.output)
     if args.command == "compare-builds":
         return _compare_builds(args.first, args.second)
 
@@ -312,6 +328,28 @@ def _build(spec: Path, work_dir: Path, output_dir: Path) -> int:
     print(
         f"{output_dir}: {record.package} {record.version}, "
         f"{len(record.outputs)} files, {len(record.dependencies)} dependencies"
+    )
+    return 0
+
+
+def _pin_dependencies(spec: Path, work_dir: Path, output: Path) -> int:
+    """Write the pins file. A person must review it: nothing in it is checked."""
+    if not output.parent.is_dir():
+        print(f"pharos: cannot write {output}, nothing written", file=sys.stderr)
+        return 1
+    try:
+        pins = pin_dependencies(spec, work_dir)
+    except BuildError as exc:
+        print(f"pharos: no pins were written: {exc}", file=sys.stderr)
+        return 1
+    try:
+        _write_atomically(output, pins.model_dump_json(indent=2) + "\n")
+    except OSError as exc:
+        print(f"pharos: cannot write {output}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+    print(
+        f"{output}: {len(pins.dependencies)} dependencies, not checked. "
+        "Review each new one before you commit it."
     )
     return 0
 

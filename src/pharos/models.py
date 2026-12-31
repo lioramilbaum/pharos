@@ -481,6 +481,8 @@ class ReleaseSpec(PharosModel):
     base_version: str = Field(pattern=VERSION_PATTERN)
     release: int = Field(ge=1)
     toolchain: str = Field(min_length=1)
+    # The pinned dependencies (#52), also relative to this spec's directory.
+    dependencies: str = Field(min_length=1)
     source_repository: str = Field(pattern=HTTPS_PATTERN)
     source_branch: str = Field(pattern=BRANCH_PATTERN)
     source_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
@@ -524,6 +526,22 @@ class ReleaseSpec(PharosModel):
 
 
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+# <group>/<name>/<version>/<SHA-1 without leading zeros>/<file>, as in Gradle's cache.
+DEPENDENCY_PATTERN = (
+    r"^([A-Za-z0-9_][A-Za-z0-9._+\-]*/){3}[0-9a-f]{1,40}/[A-Za-z0-9_][A-Za-z0-9._+\-]*$"
+)
+
+
+class DependencyPins(PharosModel):
+    """The dependency files a release build may use, reviewed by a person (#52).
+
+    The keys are those of BuildRecord.dependencies, so the two can be compared.
+    """
+
+    schema_version: Literal[1] = 1
+    dependencies: dict[Annotated[str, Field(pattern=DEPENDENCY_PATTERN)], Sha256] = (
+        Field(min_length=1)
+    )
 
 
 class BuildRecord(PharosModel):

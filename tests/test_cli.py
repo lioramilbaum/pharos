@@ -18,7 +18,7 @@ from pharos import __version__, advisories
 from pharos.advisories import MAVEN_METADATA_URL, IngestError, NotFoundError, Response
 from pharos.cli import main
 from pharos.depsdev import DEPSDEV_DEPENDENTS_URL, DEPSDEV_PACKAGE_URL
-from pharos.models import BuildBaseline, BuildRecord
+from pharos.models import BuildBaseline, BuildRecord, DependencyPins
 from pharos.toolchain import BuildError
 
 
@@ -837,3 +837,33 @@ def test_compare_builds_reports_a_missing_record(
     assert main(["compare-builds", str(tmp_path), str(tmp_path)]) == 1
 
     assert "cannot read" in capsys.readouterr().err
+
+
+def test_pin_dependencies_writes_the_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pins = DependencyPins(dependencies={"org.a/x/1.0/abc/x-1.0.jar": "0" * 64})
+    monkeypatch.setattr("pharos.cli.pin_dependencies", lambda *args: pins)
+    output = tmp_path / "pins.json"
+    arguments = ["pin-dependencies", "--spec", "s.yaml", "--work-dir", "w"]
+
+    assert main([*arguments, "--output", str(output)]) == 0
+
+    assert DependencyPins.model_validate_json(output.read_bytes()) == pins
+    assert "1 dependencies, not checked" in capsys.readouterr().out
+
+
+def test_pin_dependencies_failure_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fail(*args: object) -> None:
+        raise BuildError("prepare failed")
+
+    monkeypatch.setattr("pharos.cli.pin_dependencies", fail)
+    output = tmp_path / "pins.json"
+    arguments = ["pin-dependencies", "--spec", "s.yaml", "--work-dir", "w"]
+
+    assert main([*arguments, "--output", str(output)]) == 1
+
+    assert not output.exists()
+    assert "no pins were written" in capsys.readouterr().err

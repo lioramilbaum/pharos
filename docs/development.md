@@ -158,6 +158,9 @@ uv run pharos validate build-record build-work/out1/build-record.json
 - The build also fails, before it runs any upstream code, unless the source commit is
   on `source_branch` in `source_repository`. GitHub serves a commit from any fork in a
   network through any repository in it, so the commit SHA alone does not show that.
+- The build also fails unless its dependencies are exactly the files pinned in the
+  `dependencies` file that the release spec names. See
+  [Pinned dependencies](#pinned-dependencies).
 - Each build needs a new work directory and a new or empty output directory. It
   needs Docker, memory and network access as for `pharos baseline`.
 - Two builds on one disk can hide a dependence on file order. To check locally,
@@ -181,6 +184,35 @@ with `workflow_dispatch`. It calls `release-build.yml`, which builds twice on
 separate runners, compares the two builds and, only on `main`, attests the files.
 It publishes nothing: the files, the build record and the attestation bundle are
 workflow artifacts.
+
+### Pinned dependencies
+
+`<version>.dependencies.json` beside the release spec lists the SHA-256 of every file
+that Gradle may download: jars, POMs and module files, for the build, its plugins and
+`buildSrc`. The keys are those of `dependencies` in the build record. The list is used
+twice:
+
+- Pharos writes it as `gradle/verification-metadata.xml` into its copies of the
+  source, so Gradle refuses a file that is not listed, or that differs, before it uses
+  it. The fork is not changed.
+- After the prepare phase, Pharos compares the Gradle cache with the list. This catches
+  a file that got past Gradle's check, for example because build code switched the
+  check off. An entry that was not downloaded also fails the build, so the list cannot
+  hold old entries.
+
+When the dependencies change, make a new list and review the difference:
+
+```sh
+uv run pharos pin-dependencies \
+  --spec releases/org.springframework/spring-context/5.3.39.1-pharos.yaml \
+  --work-dir build-work/pins \
+  --output releases/org.springframework/spring-context/5.3.39.1-pharos.dependencies.json
+```
+
+This runs the prepare phase, with upstream code and network access, and checks
+nothing. A person must review every new or changed entry. Do not accept a hash only
+because a build produced it: compare it with the checksum that the repository
+publishes for the file, and check that the release needs the dependency.
 
 ### Verifying the provenance
 
@@ -208,8 +240,9 @@ may be any of the attested files. Compare each file with the entry for its name.
 
 Level 3 is the aim. It is not claimed. The known gaps are:
 
-- Dependency checksums are recorded and compared between the two builds. They are
-  not pinned in advance.
+- Dependencies are pinned, but the first pins came from a build. They were compared
+  with the checksums that the repositories publish, which does not show that the files
+  were good when they were published.
 - The fork commit is in the attested build record. The provenance statement is
   made from the workflow run, so it is expected to name this repository's commit
   and not the fork commit. This has not been checked on a real attestation.
@@ -219,9 +252,9 @@ Level 3 is the aim. It is not claimed. The known gaps are:
   compare and attest jobs download the artifact separately.
 - Only the main jar is compared with the published one. The POM, module file,
   sources jar and javadoc jar are not.
-- Dependency hashes are taken after the prepare phase has run build code with
-  network access, and the whole Gradle home passes to the build phase. They are
-  evidence, not proof.
+- The prepare phase runs build code with network access, and its whole Gradle home
+  passes to the build phase. Only the dependency files in it are checked, so other
+  files that the build code leaves there are not.
 - A changed entry, such as `DataBinder.class`, is allowed to differ, but its content
   is not checked.
 
@@ -232,14 +265,15 @@ Level 3 is the aim. It is not claimed. The known gaps are:
   and the jar comparison, including the expected year-only difference and a
   listed changed entry.
 - `tests/test_release.py` covers the release init script, the allowed jar
-  differences, the dependency hashes and the comparison of two builds.
+  differences, the dependency hashes and pins, and the comparison of two builds.
 - `tests/test_toolchain.py` checks the Gradle flags (no build cache, the worker
   cap, offline builds and tests with no network), the pinned image, the source
-  commit check, the reviewed branch check, the refused non-empty work directory, the
-  timeout that kills the named container, and the rules for failing and killed test
-  runs. It also checks that the committed baseline matches the committed spec. That
-  check fails until the baseline is committed. It also runs a release build with a
-  fake Docker, and the branch check with the real git on a local repository.
+  commit check, the reviewed branch check, the pinned dependencies, the refused
+  non-empty work directory, the timeout that kills the named container, and the rules
+  for failing and killed test runs. It also checks that the committed baseline matches
+  the committed spec. That check fails until the baseline is committed. It also runs a
+  release build with a fake Docker, and the branch check with the real git on a local
+  repository.
 - `tests/test_models.py` checks that each fixture validates, round-trips through
   JSON, and that the rules on each model (for example, an approved review must
   name a commit) are enforced.
@@ -256,7 +290,7 @@ Level 3 is the aim. It is not claimed. The known gaps are:
   that a single 404 means no count and that all 404s fail, and malformed
   responses.
 - `tests/test_cli.py` covers the `pharos` command, including `advisories`,
-  `usage`, `rank`, `build` and `compare-builds`.
+  `usage`, `rank`, `build`, `pin-dependencies` and `compare-builds`.
 - `tests/test_tooling.py` checks the workflows: the `uv` version, actions pinned
   to commits, and the write permissions and time limit of the release build.
 

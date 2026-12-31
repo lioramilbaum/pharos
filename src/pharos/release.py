@@ -2,8 +2,10 @@
 
 release_init_script() is the Gradle init script that makes the build reproducible and
 sets the Pharos version. check_release_jar() limits how the built jar may differ from
-the published one. dependency_hashes() records what Gradle downloaded, and
-compare_builds() compares the output directories of two builds.
+the published one. verification_metadata() makes Gradle refuse a dependency that is not
+pinned, dependency_hashes() records what Gradle downloaded, and check_dependencies()
+compares that with the pins. compare_builds() compares the output directories of two
+builds.
 """
 
 import hashlib
@@ -11,6 +13,7 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from xml.etree import ElementTree
 
 from pharos.models import (
     ArtifactComparison,
@@ -22,6 +25,8 @@ from pharos.models import (
 RECORD_NAME = "build-record.json"
 # Where Gradle keeps the downloaded files, inside its home directory.
 DEPENDENCY_FILES = "caches/modules-2/files-2.1"
+# Where Gradle reads the checksums from, inside the source tree. The path is fixed.
+VERIFICATION_FILE = "gradle/verification-metadata.xml"
 
 # Groovy has its own $ and braces, so the values replace markers instead of being
 # formatted in. The version is set on one project only: gradle.properties holds it for
@@ -128,6 +133,58 @@ def dependency_hashes(gradle_home: Path) -> dict[str, str]:
     if not hashes:
         raise ValueError(f"there are no dependency files in {root}")
     return dict(sorted(hashes.items()))
+
+
+def verification_metadata(pins: Mapping[str, str]) -> bytes:
+    """The pins as Gradle's dependency verification file.
+
+    With it, Gradle checks each file before the build uses it, and refuses a file that
+    is not listed. That includes POMs, plugins and the dependencies of buildSrc.
+    """
+    root = ElementTree.Element(
+        "verification-metadata",
+        xmlns="https://schema.gradle.org/dependency-verification",
+    )
+    configuration = ElementTree.SubElement(root, "configuration")
+    ElementTree.SubElement(configuration, "verify-metadata").text = "true"
+    ElementTree.SubElement(configuration, "verify-signatures").text = "false"
+    components = ElementTree.SubElement(root, "components")
+    files: dict[tuple[str, str, str], dict[str, list[str]]] = {}
+    for key, digest in sorted(pins.items()):
+        group, name, version, _, file = key.split("/")
+        files.setdefault((group, name, version), {}).setdefault(file, []).append(digest)
+    for (group, name, version), artifacts in files.items():
+        component = ElementTree.SubElement(
+            components, "component", group=group, name=name, version=version
+        )
+        for file, digests in artifacts.items():
+            artifact = ElementTree.SubElement(component, "artifact", name=file)
+            first = ElementTree.SubElement(artifact, "sha256", value=digests[0])
+            # Two repositories can serve different files under one name.
+            for other in digests[1:]:
+                ElementTree.SubElement(first, "also-trust", value=other)
+    ElementTree.indent(root)
+    text = ElementTree.tostring(root, encoding="unicode")
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n{text}\n'.encode()
+
+
+def check_dependencies(pins: Mapping[str, str], found: Mapping[str, str]) -> None:
+    """Raise ValueError unless the downloaded files are exactly the pinned ones.
+
+    Gradle has checked the files already, but build code can switch that check off.
+    """
+    lines: list[str] = []
+    for name in sorted(pins.keys() | found.keys()):
+        if name not in pins:
+            lines.append(f"{name} is not pinned")
+        elif name not in found:
+            lines.append(f"{name} is pinned but was not downloaded")
+        elif pins[name] != found[name]:
+            lines.append(f"{name} has sha256 {found[name]}, not the pinned one")
+    if lines:
+        raise ValueError(
+            "the dependencies differ from the pinned ones:\n  " + "\n  ".join(lines)
+        )
 
 
 def _regular_file(path: Path) -> bool:
