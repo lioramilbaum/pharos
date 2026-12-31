@@ -2,22 +2,25 @@
 
 release_init_script() is the Gradle init script that makes the build reproducible and
 sets the Pharos version. check_release_jar() limits how the built jar may differ from
-the published one. verification_metadata() makes Gradle refuse a dependency that is not
-pinned, dependency_hashes() records what Gradle downloaded, and check_dependencies()
-compares that with the pins. compare_builds() compares the output directories of two
-builds.
+the published one, and check_release_pom(), check_release_module(), check_sources_jar()
+and check_javadoc_jar() do the same for the other files. verification_metadata() makes
+Gradle refuse a dependency that is not pinned, dependency_hashes() records what Gradle
+downloaded, and check_dependencies() compares that with the pins. compare_builds()
+compares the output directories of two builds.
 """
 
 import hashlib
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from itertools import zip_longest
 from pathlib import Path
 from xml.etree import ElementTree
 
 from pharos.models import (
     ArtifactComparison,
     BuildRecord,
+    EntryDifference,
     ExpectedDifference,
     ReleaseSpec,
 )
@@ -87,19 +90,113 @@ def check_release_jar(spec: ReleaseSpec, comparison: ArtifactComparison) -> None
     listed entry that does not differ is an error too: the jar then lacks the fix, or
     was not built with the Pharos version.
     """
-    unexpected = [
-        f"{d.path} ({d.reason})" if d.reason else d.path
-        for d in comparison.differences
-        if not d.expected
-    ]
-    if unexpected:
-        raise ValueError(f"unexpected differences in {', '.join(unexpected)}")
+    _refuse([d for d in comparison.differences if not d.expected])
     listed = [*spec.version_only_entries]
     listed += [entry.path for entry in spec.changed_entries]
+    _require_differences(listed, comparison)
+
+
+def check_sources_jar(spec: ReleaseSpec, comparison: ArtifactComparison) -> None:
+    """Raise ValueError unless exactly the changed sources differ, as reviewed."""
+    _refuse([d for d in comparison.differences if not d.expected])
+    _require_differences([entry.path for entry in spec.changed_sources], comparison)
+
+
+def check_javadoc_jar(comparison: ArtifactComparison) -> None:
+    """Raise ValueError unless the entries are the published ones, except in HTML pages.
+
+    The pages must have the published names, but their content is not checked: the build
+    has no network, so it leaves out the links to external documentation.
+    """
+    _refuse(
+        [
+            d
+            for d in comparison.differences
+            if d.kind != "content" or not d.path.endswith(".html")
+        ]
+    )
+
+
+def _refuse(unexpected: Sequence[EntryDifference]) -> None:
+    if unexpected:
+        names = [f"{d.path} ({d.reason})" if d.reason else d.path for d in unexpected]
+        raise ValueError(f"unexpected differences in {', '.join(names)}")
+
+
+def _require_differences(listed: Sequence[str], comparison: ArtifactComparison) -> None:
     differing = {difference.path for difference in comparison.differences}
     same = [path for path in listed if path not in differing]
     if same:
         raise ValueError(f"entries that must differ do not differ: {', '.join(same)}")
+
+
+def check_release_pom(spec: ReleaseSpec, built: bytes, published: bytes) -> None:
+    """Raise ValueError unless only the project's own version differs.
+
+    The versions of the dependencies must stay the upstream ones.
+    """
+    artifact = spec.package.partition(":")[2]
+    own = f"<artifactId>{artifact}</artifactId>\n  <version>{{}}</version>\n"
+    _require_text(built, _with_own_version(spec, published, own))
+
+
+def check_release_module(
+    spec: ReleaseSpec,
+    built: bytes,
+    published: bytes,
+    *,
+    built_jar: bytes,
+    published_jar: bytes,
+) -> None:
+    """Raise ValueError unless only the version and the main jar's details differ.
+
+    The name, size and hashes in the module file must be those of the built main jar.
+    """
+    artifact = spec.package.partition(":")[2]
+    own = f'"module": "{artifact}",\n    "version": "{{}}"'
+    expected = _with_own_version(spec, published, own)
+    name = f"{artifact}-{spec.base_version}.jar"
+    if f'"name": "{name}"'.encode() not in expected:
+        raise ValueError(f"the published file does not name {name}")
+    before = _jar_details(name, published_jar)
+    for old, new in zip(before, _jar_details(spec.jar_name, built_jar), strict=True):
+        expected = expected.replace(old, new)
+    _require_text(built, expected)
+
+
+def _with_own_version(spec: ReleaseSpec, published: bytes, own: str) -> bytes:
+    """The published text with the Pharos version in the one place own describes."""
+    before = own.format(spec.base_version).encode()
+    if published.count(before) != 1:
+        raise ValueError("the published file does not give its own version once")
+    return published.replace(before, own.format(spec.version).encode())
+
+
+def _jar_details(name: str, jar: bytes) -> list[bytes]:
+    """What Gradle writes about a jar in a module file, one item for each line."""
+    lines = [f'"name": "{name}"', f'"url": "{name}"', f'"size": {len(jar)},']
+    for algorithm in ("sha512", "sha256", "sha1", "md5"):
+        lines.append(f'"{algorithm}": "{hashlib.new(algorithm, jar).hexdigest()}"')
+    return [line.encode() for line in lines]
+
+
+def _require_text(built: bytes, expected: bytes) -> None:
+    if built == expected:
+        return
+    lines = zip_longest(built.splitlines(), expected.splitlines())
+    for number, (found, wanted) in enumerate(lines, start=1):
+        if found != wanted:
+            raise ValueError(
+                f"unexpected difference in line {number}: found {_shown(found)}, "
+                f"expected {_shown(wanted)}"
+            )
+    raise ValueError("the line endings differ")
+
+
+def _shown(line: bytes | None) -> str:
+    if line is None:
+        return "no line"
+    return repr(line.decode("utf-8", errors="replace").strip()[:200])
 
 
 def _sha256(path: Path) -> str:
