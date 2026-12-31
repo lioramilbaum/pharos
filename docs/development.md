@@ -135,9 +135,10 @@ uv run pharos validate build-baseline baselines/org.springframework/spring-conte
 
 ## Building a release
 
-A release spec in `releases/` names a reviewed commit in a Pharos fork, the base
-version and the toolchain spec whose pins it uses. `pharos build` builds it and
-`pharos compare-builds` checks that two builds are identical:
+A release spec in `releases/` names a reviewed commit in a Pharos fork, the
+`pharos/` branch it was merged to, the base version and the toolchain spec whose
+pins it uses. `pharos build` builds it and `pharos compare-builds` checks that two
+builds are identical:
 
 ```sh
 uv run pharos build --spec releases/org.springframework/spring-context/5.3.39.1-pharos.yaml \
@@ -154,6 +155,9 @@ uv run pharos validate build-record build-work/out1/build-record.json
   SHA-256 of each file and of each dependency in the Gradle cache.
 - The build fails, and writes nothing, unless the jar differs from the published
   one only in the entries the release spec lists, and each of those differs.
+- The build also fails, before it runs any upstream code, unless the source commit is
+  on `source_branch` in `source_repository`. GitHub serves a commit from any fork in a
+  network through any repository in it, so the commit SHA alone does not show that.
 - Each build needs a new work directory and a new or empty output directory. It
   needs Docker, memory and network access as for `pharos baseline`.
 - Two builds on one disk can hide a dependence on file order. To check locally,
@@ -213,10 +217,6 @@ Level 3 is the aim. It is not claimed. The known gaps are:
   maintainers can change both.
 - Files pass from the build job to the attest job as workflow artifacts. The
   compare and attest jobs download the artifact separately.
-- The build checks the source commit SHA, not that the commit is on the reviewed
-  branch. GitHub serves a commit from any fork in a network through any repository
-  in it, so a reviewer of a release spec must confirm that the commit is on the
-  fork's `pharos/` branch.
 - Only the main jar is compared with the published one. The POM, module file,
   sources jar and javadoc jar are not.
 - Dependency hashes are taken after the prepare phase has run build code with
@@ -235,10 +235,11 @@ Level 3 is the aim. It is not claimed. The known gaps are:
   differences, the dependency hashes and the comparison of two builds.
 - `tests/test_toolchain.py` checks the Gradle flags (no build cache, the worker
   cap, offline builds and tests with no network), the pinned image, the source
-  commit check, the refused non-empty work directory, the timeout that kills the
-  named container, and the rules for failing and killed test runs. It also checks
-  that the committed baseline matches the committed spec. That check fails until
-  the baseline is committed. It also runs a release build with a fake Docker.
+  commit check, the reviewed branch check, the refused non-empty work directory, the
+  timeout that kills the named container, and the rules for failing and killed test
+  runs. It also checks that the committed baseline matches the committed spec. That
+  check fails until the baseline is committed. It also runs a release build with a
+  fake Docker, and the branch check with the real git on a local repository.
 - `tests/test_models.py` checks that each fixture validates, round-trips through
   JSON, and that the rules on each model (for example, an approved review must
   name a commit) are enforced.

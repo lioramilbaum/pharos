@@ -451,6 +451,10 @@ def _no_main_jar(data: dict[str, Any]) -> None:
         _overlapping_entries,
         _no_main_jar,
         lambda d: d.update(release=0),
+        lambda d: d.pop("source_branch"),
+        lambda d: d.update(source_branch="main"),
+        lambda d: d.update(source_branch="pharos/../main"),
+        lambda d: d.update(source_branch="pharos/5.3.39:refs/heads/x"),
         lambda d: d.update(project=':x").evil("'),
     ],
 )

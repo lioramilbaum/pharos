@@ -5,8 +5,10 @@ package: org.springframework:spring-context
 base_version: 5.3.39
 release: 1
 toolchain: ../../../toolchains/org.springframework/spring-context/5.3.39.yaml
-# The reviewed merge of the CVE-2024-38820 fix and its test, on branch pharos/5.3.39.
+# The reviewed merge of the CVE-2024-38820 fix and its test. The build fails unless the
+# commit is on source_branch in source_repository.
 source_repository: https://github.com/pharos-forks/spring-framework
+source_branch: pharos/5.3.39
 source_commit: 78f960b4b39a65d63fe2cf5f453f875663b56090
 platform: linux/amd64
 project: ":spring-context"
