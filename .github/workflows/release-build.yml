@@ -50,6 +50,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      checksums: ${{ steps.checksums.outputs.checksums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,8 +66,20 @@ jobs:
           pattern: release-build-*
           path: builds
       - run: uv run --locked pharos compare-builds builds/release-build-1 builds/release-build-2
+      - id: checksums
+        name: Record the SHA-256 of each compared file
+        working-directory: builds/release-build-1
+        shell: bash
+        run: |
+          shopt -s dotglob
+          checksums="$(sha256sum -- *)"
+          {
+            echo "checksums<<EOF"
+            echo "$checksums"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
-  # Runs no upstream code and no code from this repository.
+  # Runs no upstream code and no code from this repository, only the runner's own tools.
   attest:
     needs: compare
     if: github.ref == 'refs/heads/main'
@@ -80,6 +94,19 @@ jobs:
         with:
           name: release-build-1
           path: release
+      # This job downloads the files again, so they could differ from the compared ones.
+      - name: Check that these are the compared files
+        working-directory: release
+        shell: bash
+        env:
+          COMPARED: ${{ needs.compare.outputs.checksums }}
+        run: |
+          shopt -s dotglob
+          downloaded="$(sha256sum -- *)"
+          if ! diff <(echo "$COMPARED") <(echo "$downloaded"); then
+            echo "::error::Not attested: the files above differ (< compared, > downloaded)."
+            exit 1
+          fi
       - id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
