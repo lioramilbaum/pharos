@@ -186,11 +186,22 @@ uv run pharos validate build-record build-work/out1/build-record.json
 
 The release itself is built by `.github/workflows/release.yml`, started by hand
 with `workflow_dispatch`. It calls `release-build.yml`, which builds twice on
-separate runners, compares the two builds and, only on `main`, attests the files.
-It publishes nothing: the files, the build record and the attestation bundle are
-workflow artifacts. The compare job passes the SHA-256 of each file it compared to the
-attest job, which downloads the files again. The attest job fails, and attests nothing,
-unless it has exactly those files.
+separate runners, compares the two builds and, only on `main`, signs the files and
+verifies the signatures. It publishes nothing: the files, the build record and the
+signatures are workflow artifacts. The compare job passes the SHA-256 of each file it
+compared to the attest job, which downloads the files again. The attest job fails, and
+attests nothing, unless it has exactly those files.
+
+The signatures are three GitHub artifact attestations: the provenance, the SBOM and the
+VEX file. Each one is signed through Sigstore and covers every file of the release. They
+are together in `attestations.jsonl`, in the `release-attestation` artifact.
+
+The verify job then downloads the files and the attestations, and fails unless:
+
+- the files are exactly the compared ones, and the SBOM and the VEX file are among them,
+- each file has all three attestations, made by this workflow, on a GitHub-hosted runner,
+  from this commit on `main`,
+- the signed SBOM and the signed VEX have the same content as the two files.
 
 ### Pinned dependencies
 
@@ -327,6 +338,26 @@ The build record is what ties the files to the source. `gh attestation verify`
 matches a file by its digest, not by its name, so a file that passes it on its own
 may be any of the attested files. Compare each file with the entry for its name.
 
+### Verifying the SBOM and the VEX file
+
+`outputs` in the build record also has the SHA-256 of the SBOM and of the VEX file, so the
+steps above cover both files.
+
+They are also attested for each file of the release. This prints the signed SBOM of a
+file:
+
+```sh
+gh attestation verify spring-context-5.3.39.1-pharos.jar --repo lioramilbaum/pharos \
+  --signer-workflow lioramilbaum/pharos/.github/workflows/release-build.yml \
+  --source-ref refs/heads/main \
+  --deny-self-hosted-runners \
+  --predicate-type https://cyclonedx.org/bom \
+  --format json --jq '.[].verificationResult.statement.predicate'
+```
+
+For the VEX, use `--predicate-type https://openvex.dev/ns/v0.2.0`. A file that has more
+than one attestation of the type, for example from two Release runs, prints each of them.
+
 ### Gaps to SLSA Build Level 3
 
 Level 3 is the aim. It is not claimed. The known gaps are:
@@ -386,7 +417,9 @@ Level 3 is the aim. It is not claimed. The known gaps are:
 - `tests/test_tooling.py` checks the workflows: the `uv` version, actions pinned
   to commits, and the write permissions and time limit of the release build. It also
   runs the workflow's own check that the files to attest are the compared ones, with
-  the same files and with changed, added and missing ones.
+  the same files and with changed, added and missing ones. It runs the verify job's
+  script with a fake `gh`: a complete release passes, and a changed file, a missing
+  signature, and an SBOM or a VEX that differs from the signed one fail.
 
 Stage modules in `src/pharos/stages/` raise `NotImplementedError` until their
 issue is implemented. The error names the issue.
@@ -405,7 +438,8 @@ uploads the queue. Only this workflow's ingest step receives `GITHUB_TOKEN`.
 
 `.github/workflows/release.yml` runs on demand and calls the reusable
 `release-build.yml` (see [Building a release](#building-a-release)). Only the
-attest job can write, and it runs no code from this repository or upstream.
+attest job can write. It and the verify job run no code from this repository or
+upstream.
 
 ## Tool versions
 

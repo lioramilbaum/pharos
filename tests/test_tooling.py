@@ -1,7 +1,10 @@
+import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -17,7 +20,9 @@ from pharos.toolchain import (
     PULL_TIMEOUT,
     SOURCE_TIMEOUT,
     TOOL_TIMEOUT,
+    load_release_spec,
 )
+from pharos.vex import CONTEXT
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP_UV = re.compile(r'astral-sh/setup-uv@\S+ # \S+\n\s+with:\n\s+version: "([^"]+)"')
@@ -71,21 +76,24 @@ def test_attest_needs_the_comparison_and_runs_only_from_main() -> None:
     assert _release_jobs()["compare"]["needs"] == "build"
 
 
-def test_attest_runs_no_code_from_the_repository() -> None:
-    download, check, attest, upload = _release_jobs()["attest"]["steps"]
+def test_signing_and_verifying_run_no_code_from_the_repository() -> None:
+    jobs = _release_jobs()
 
-    actions = [step["uses"].split("@")[0] for step in (download, attest, upload)]
-    assert actions == [
+    def actions(job: str) -> list[str]:
+        steps = jobs[job]["steps"]
+        return [step["uses"].split("@")[0] for step in steps if "uses" in step]
+
+    assert actions("attest") == [
         "actions/download-artifact",
-        "actions/attest",
+        *["actions/attest"] * 3,
         "actions/upload-artifact",
     ]
-    assert "uses" not in check
+    assert actions("verify") == ["actions/download-artifact"] * 2
 
 
 def test_attest_checks_the_files_it_attests_against_the_compared_ones() -> None:
     jobs = _release_jobs()
-    download, check, attest, _ = jobs["attest"]["steps"]
+    download, check, *attests = jobs["attest"]["steps"][:5]
     compare, record = jobs["compare"]["steps"][-2:]
 
     artifact = download["with"]["name"]
@@ -96,10 +104,46 @@ def test_attest_checks_the_files_it_attests_against_the_compared_ones() -> None:
     }
     assert check["env"] == {"COMPARED": "${{ needs.compare.outputs.checksums }}"}
     assert check["working-directory"] == download["with"]["path"]
-    assert attest["with"]["subject-path"] == f"{download['with']['path']}/*"
+    for attest in attests:
+        assert attest["with"]["subject-path"] == f"{download['with']['path']}/*"
     # A step that may fail or be skipped would not stop the attestation.
-    for step in (record, check, attest):
+    for step in (record, check, *attests):
         assert not {"if", "continue-on-error"} & step.keys()
+
+
+def test_the_sbom_and_the_vex_of_the_release_are_attested() -> None:
+    jobs = _release_jobs()
+    build = next(step for step in jobs["build"]["steps"] if "--spec" in str(step))
+    spec = load_release_spec(ROOT / build["run"].split("--spec ")[1].split()[0])
+
+    provenance, sbom, vex = (step["with"] for step in jobs["attest"]["steps"][2:5])
+    files = {"subject-path": "release/*"}
+    assert provenance == files
+    assert sbom == files | {"sbom-path": f"release/{spec.sbom_name}"}
+    assert vex == files | {
+        "predicate-type": CONTEXT,
+        "predicate-path": f"release/{spec.vex_name}",
+    }
+    env = jobs["verify"]["steps"][-1]["env"]
+    assert (env["SBOM"], env["VEX"]) == (spec.sbom_name, spec.vex_name)
+
+
+def test_verify_cannot_be_skipped_after_the_attestation() -> None:
+    jobs = _release_jobs()
+    verify = jobs["verify"]
+    downloads, check = verify["steps"][:2], verify["steps"][-1]
+    upload = jobs["attest"]["steps"][-1]
+
+    assert verify["needs"] == ["compare", "attest"]
+    assert not {"if", "continue-on-error", "permissions"} & verify.keys()
+    assert not {"if", "continue-on-error"} & check.keys()
+    assert [step["with"]["name"] for step in downloads] == [
+        jobs["attest"]["steps"][0]["with"]["name"],
+        upload["with"]["name"],
+    ]
+    bundle = f"../{downloads[1]['with']['path']}/{upload['with']['path']}"
+    assert f"--bundle {bundle} " in check["run"]
+    assert check["env"]["COMPARED"] == "${{ needs.compare.outputs.checksums }}"
 
 
 def _run_step(
@@ -207,3 +251,126 @@ def test_build_job_timeout_leaves_twenty_minutes_over_the_phase_limits() -> None
     )
     assert limits == 4560
     assert _release_jobs()["build"]["timeout-minutes"] * 60 - limits >= 20 * 60
+
+
+# Stands in for `gh`, because a test cannot make a real signature. Each line of its
+# bundle has the type and the predicate of one attestation, and the files it covers.
+FAKE_GH = """#!{python}
+import hashlib, json, pathlib, sys
+
+file, options = sys.argv[3], sys.argv[4:]
+with open("../calls.jsonl", "a") as calls:
+    calls.write(json.dumps(sys.argv[1:]) + "\\n")
+bundle = pathlib.Path(options[options.index("--bundle") + 1])
+kind = options[options.index("--predicate-type") + 1]
+digest = hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest()
+for line in bundle.read_text().splitlines():
+    attestation = json.loads(line)
+    if attestation["type"] == kind and digest in attestation["digests"]:
+        print(json.dumps(attestation["predicate"]))
+        sys.exit()
+sys.exit("no attestation")
+"""
+PROVENANCE = "https://slsa.dev/provenance/v1"
+CYCLONEDX = "https://cyclonedx.org/bom"
+
+# macOS has jq only since version 15.
+needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
+
+
+def _verify(
+    tmp_path: Path,
+    *,
+    unsigned: str = "",
+    missing: str = "",
+    signed: dict[str, Any] | None = None,
+    changed: str = "",
+) -> subprocess.CompletedProcess[str]:
+    """Run the verify step on a release that is complete except for what is named."""
+    step = _release_jobs()["verify"]["steps"][-1]
+    sbom, vex = step["env"]["SBOM"], step["env"]["VEX"]
+    files = {"a.jar": "jar", "a.pom": "pom", sbom: '{"b": 1, "a": 2}', vex: '{"c": []}'}
+    release = _files(tmp_path / "release", files)
+    digests = {
+        name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()
+    }
+    predicates = {
+        PROVENANCE: {"run": 1},
+        CYCLONEDX: json.loads(files[sbom]),
+        CONTEXT: json.loads(files[vex]),
+    } | (signed or {})
+    bundle = [
+        json.dumps(
+            {
+                "type": kind,
+                "predicate": predicate,
+                "digests": [digests[name] for name in files if name != unsigned],
+            }
+        )
+        for kind, predicate in predicates.items()
+        if kind != missing
+    ]
+    _files(tmp_path / "attestation", {"attestations.jsonl": "\n".join(bundle)})
+    if changed:
+        (release / changed).write_text("other", encoding="utf-8")
+    gh = _files(tmp_path / "bin", {"gh": FAKE_GH.format(python=sys.executable)}) / "gh"
+    gh.chmod(0o755)
+    return _run_step(
+        step,
+        release,
+        PATH=f"{gh.parent}{os.pathsep}{os.environ['PATH']}",
+        COMPARED="\n".join(f"{digests[name]}  {name}" for name in sorted(files)),
+        SBOM=sbom,
+        VEX=vex,
+        GITHUB_REPOSITORY="owner/repo",
+        GITHUB_SHA="c" * 40,
+    )
+
+
+@needs_sha256sum
+@needs_jq
+def test_a_complete_release_is_verified(tmp_path: Path) -> None:
+    result = _verify(tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [
+        json.loads(line)
+        for line in (tmp_path / "calls.jsonl").read_text("utf-8").splitlines()
+    ]
+    # Each of the four files, with each of the three types.
+    assert (
+        len({(call[2], call[call.index("--predicate-type") + 1]) for call in calls})
+        == 12
+    )
+    for call in calls:
+        assert call[:2] == ["attestation", "verify"]
+        options = " ".join(call[3:])
+        assert "--repo owner/repo " in options
+        assert (
+            "--signer-workflow owner/repo/.github/workflows/release-build.yml "
+        ) in options
+        assert f"--source-ref refs/heads/main --source-digest {'c' * 40} " in options
+        assert "--deny-self-hosted-runners " in options
+
+
+@needs_sha256sum
+@needs_jq
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"unsigned": "a.pom"},
+        {"missing": PROVENANCE},
+        {"missing": CYCLONEDX},
+        {"missing": CONTEXT},
+        {"signed": {CYCLONEDX: {"b": 1, "a": 3}}},
+        {"signed": {CONTEXT: {"c": [1]}}},
+        {"changed": "a.jar"},
+    ],
+)
+def test_an_incomplete_or_wrong_release_is_not_verified(
+    tmp_path: Path, fault: dict[str, Any]
+) -> None:
+    result = _verify(tmp_path, **fault)
+
+    assert result.returncode == 1
+    assert "::error::Not verified" in result.stdout

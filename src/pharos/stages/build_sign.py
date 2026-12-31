@@ -5,6 +5,6 @@ from pharos.models import ReviewDecision, SignedBuild, WorkItem
 
 def run(item: WorkItem, review: ReviewDecision) -> SignedBuild:
     """Build the approved commit and sign its artifacts, SBOM, VEX and provenance."""
-    # `pharos build` (#12) builds it and writes the SBOM and the VEX. The signatures are
-    # still missing.
-    raise NotImplementedError("Implemented in #13. The build half is `pharos build`.")
+    # `pharos build` builds it and writes the SBOM and the VEX. The signatures need the
+    # identity of the workflow, so `.github/workflows/release-build.yml` makes them.
+    raise NotImplementedError("Implemented in #13, by the Release workflow.")
