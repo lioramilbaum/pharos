@@ -481,6 +481,35 @@ class ReleaseOutput(PharosModel):
         return path
 
 
+class OpenVulnerability(Vulnerability):
+    """A known vulnerability that a release still has.
+
+    action says what a user of the release can do about it.
+    """
+
+    action: str = Field(min_length=1)
+
+
+class VexSpec(PharosModel):
+    """What the VEX file of a release says (#13). A person reviews every status."""
+
+    # When a person last checked the statuses. It is the timestamp of the VEX file.
+    reviewed_at: AwareDatetime
+    fixed: tuple[Vulnerability, ...] = Field(min_length=1)
+    affected: tuple[OpenVulnerability, ...] = ()
+
+    @model_validator(mode="after")
+    def _one_status_per_vulnerability(self) -> "VexSpec":
+        ids = [
+            name
+            for vulnerability in (*self.fixed, *self.affected)
+            for name in (vulnerability.id, *vulnerability.aliases)
+        ]
+        if len(set(ids)) != len(ids):
+            raise ValueError("the VEX must name each vulnerability once")
+        return self
+
+
 class ReleaseSpec(PharosModel):
     """One committed release spec (#12). Configuration, not a stage output.
 
@@ -508,6 +537,7 @@ class ReleaseSpec(PharosModel):
     changed_entries: tuple[ChangedEntry, ...] = ()
     # The same for the sources jar.
     changed_sources: tuple[ChangedEntry, ...] = ()
+    vex: VexSpec
 
     @property
     def version(self) -> str:
@@ -526,6 +556,11 @@ class ReleaseSpec(PharosModel):
     def sbom_name(self) -> str:
         """Not one of the outputs: Pharos writes the SBOM, not the upstream build."""
         return self.jar_name.removesuffix(".jar") + ".cdx.json"
+
+    @property
+    def vex_name(self) -> str:
+        """Not one of the outputs, like the SBOM."""
+        return self.jar_name.removesuffix(".jar") + ".vex.json"
 
     @model_validator(mode="after")
     def _outputs_are_consistent(self) -> "ReleaseSpec":

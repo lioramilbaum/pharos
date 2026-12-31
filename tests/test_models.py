@@ -470,6 +470,14 @@ def _no_pom(data: dict[str, Any]) -> None:
         lambda d: d.update(source_branch="pharos/../main"),
         lambda d: d.update(source_branch="pharos/5.3.39:refs/heads/x"),
         lambda d: d.update(project=':x").evil("'),
+        _output_name("spring-context-5.3.39.1-pharos.vex.json"),
+        lambda d: d.pop("vex"),
+        lambda d: d["vex"].update(fixed=[]),
+        lambda d: d["vex"].update(reviewed_at="2026-12-31T14:00:00"),
+        lambda d: d["vex"]["affected"][0].pop("action"),
+        lambda d: d["vex"]["affected"][0].update(id="CVE-2024-38820"),
+        lambda d: d["vex"]["affected"][0].update(aliases=["GHSA-4gc7-5j7h-4qph"]),
+        lambda d: d["vex"]["fixed"][0].update(action="Upgrade."),
     ],
 )
 def test_invalid_release_spec_rejected(mutate: Mutate) -> None:

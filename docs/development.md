@@ -150,9 +150,10 @@ uv run pharos validate build-record build-work/out1/build-record.json
 ```
 
 - The output directory gets the jar, sources jar, javadoc jar, POM, Gradle module
-  file, [SBOM](#the-sbom) and `build-record.json`. The record names the source
-  commit, the spec and toolchain spec hashes, the image, platform, JDK and Gradle
-  versions, and the SHA-256 of each file and of each dependency in the Gradle cache.
+  file, [SBOM](#the-sbom), [VEX file](#the-vex-file) and `build-record.json`. The
+  record names the source commit, the spec and toolchain spec hashes, the image,
+  platform, JDK and Gradle versions, and the SHA-256 of each file and of each
+  dependency in the Gradle cache.
 - The build fails, and writes nothing, unless the jar differs from the published
   one only in the entries the release spec lists, and each of those differs. An entry
   in `changed_entries` must also have the SHA-256 pinned there. See
@@ -281,6 +282,29 @@ It does not list:
 The SBOM has no timestamp, and its serial number is made from its content. So the two
 builds write the same bytes, and `pharos compare-builds` compares it like the other files.
 
+### The VEX file
+
+`<artifact>-<version>.vex.json` is the VEX file, as [OpenVEX](https://openvex.dev/) 0.2.0
+JSON. It says which known vulnerabilities this version of the package fixes and which it
+still has, and what a user can do about those. Pharos writes it from `vex` in the release
+spec, and adds the package URL and the SHA-256 of the main jar.
+
+It covers only the package itself. It says nothing about the dependencies, which can have
+known vulnerabilities of their own. A vulnerability that it does not name is not
+known to be fixed.
+
+The build does not check the statuses, so a person must review each one:
+
+1. List every advisory for the package whose affected versions include the base version.
+   Check which package each one is about: some Spring Framework advisories do not name it.
+2. List a vulnerability under `fixed` only if the reviewed fix is in `source_commit`.
+3. List each of the others under `affected`, with an `action` in your own words. Do not
+   copy text from an advisory.
+4. Set `reviewed_at` to the time of this review. It is the timestamp of the VEX file.
+
+Like the SBOM, the file has no build time and its ID is made from its content, so the two
+builds write the same bytes.
+
 ### Verifying the provenance
 
 1. Verify the build record:
@@ -332,6 +356,8 @@ Level 3 is the aim. It is not claimed. The known gaps are:
   each file, the dependency hashes and pins, and the comparison of two builds.
 - `tests/test_sbom.py` covers what the SBOM lists, that equal builds give the same SBOM,
   and the POMs that are refused.
+- `tests/test_vex.py` covers what the VEX file says about each vulnerability, that equal
+  builds give the same file, and the statuses for the committed release.
 - `tests/test_toolchain.py` checks the Gradle flags (no build cache, the worker
   cap, offline builds and tests with no network), the pinned image, the source
   commit check, the reviewed branch check, the pinned dependencies, the refused
