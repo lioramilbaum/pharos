@@ -248,9 +248,10 @@ change, and #10 must still treat a new failure as real.
   of these.
 - The build runs in the baseline workflow and not in the unit-test CI. It is slow
   and uses about 6 GB of memory, so it does not run on every pull request.
-- Gradle and the JDK are pinned by hash. Dependency checksums are not yet
-  checked: a dependency is pinned only by version and by the build's own
-  resolution. #12 adds them.
+- Gradle and the JDK are pinned by hash. The baseline build does not check
+  dependency checksums: a dependency is pinned only by version and by the build's
+  own resolution. The release build checks every dependency against a committed
+  list (#52).
 - Maven is not supported. A Maven target, such as the jackson-databind
   fallback, needs its own phases and will be added with that target.
 - The workflow's path filter includes `src/pharos/models.py`, since the spec and
@@ -277,5 +278,5 @@ and the issue asks for the project's suite.
 - The year in `notice.txt`, normalised by the pattern for now.
 - Entry order and timestamps in the jar.
 - Dependency checksums, and a check that the resolved dependencies are the
-  ones Central serves.
+  ones Central serves. Done for release builds in #52.
 - Signed provenance for the build, on the runner that made it.
