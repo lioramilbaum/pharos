@@ -39,6 +39,9 @@ version_only_entries:
   - META-INF/MANIFEST.MF
   - META-INF/notice.txt
   - META-INF/license.txt
+# In these, the content must be exactly the reviewed one. docs/development.md says how to
+# review the SHA-256.
 changed_entries:
   - path: org/springframework/validation/DataBinder.class
     reason: The fix for CVE-2024-38820.
+    sha256: f96ba02ef3fdab1fa651cd2b934daa5e83c3c82a0d93c0dd30ec72321bdc92d6

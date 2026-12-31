@@ -445,13 +445,18 @@ PROJECT_PATTERN = r"^:[A-Za-z0-9_\-]+$"
 BRANCH_PATTERN = r"^pharos/[0-9A-Za-z]+([._\-][0-9A-Za-z]+)*$"
 # A plain file name, so a name in a build record cannot leave its directory.
 FILE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._+\-]*$"
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
 class ChangedEntry(PharosModel):
-    """A jar entry whose content is meant to differ from the published one, and why."""
+    """A jar entry whose content is meant to differ from the published one, and why.
+
+    sha256 is the hash of the reviewed content, the only content that is allowed.
+    """
 
     path: str = Field(min_length=1)
     reason: str = Field(min_length=1)
+    sha256: Sha256
 
 
 class ReleaseOutput(PharosModel):
@@ -525,7 +530,6 @@ class ReleaseSpec(PharosModel):
         return self
 
 
-Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 # <group>/<name>/<version>/<SHA-1 without leading zeros>/<file>, as in Gradle's cache.
 DEPENDENCY_PATTERN = (
     r"^([A-Za-z0-9_][A-Za-z0-9._+\-]*/){3}[0-9a-f]{1,40}/[A-Za-z0-9_][A-Za-z0-9._+\-]*$"
