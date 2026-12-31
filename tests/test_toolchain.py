@@ -309,6 +309,66 @@ def test_source_commit_mismatch_is_refused(tmp_path: Path) -> None:
         _fetch_source(FakeRunner(respond), _spec(), work)
 
 
+def _git(repo: Path, *args: str) -> str:
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    command = ["git", "-C", str(repo), *identity, *args]
+    return subprocess.run(
+        command, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _fork(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    """A local repository with a reviewed branch and a commit that is not on it."""
+    repo = tmp_path / "fork"
+    repo.mkdir()
+    _git(repo, "init", "--quiet", "--initial-branch=pharos/5.3.39")
+    # GitHub allows both of these.
+    _git(repo, "config", "uploadpack.allowFilter", "true")
+    _git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+    commits = {}
+    for name in ("fix", "tip"):
+        (repo / name).write_text(name, encoding="utf-8")
+        _git(repo, "add", name)
+        _git(repo, "commit", "--quiet", "--no-gpg-sign", "-m", name)
+        commits[name] = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "--quiet", "-b", "other", commits["fix"])
+    _git(repo, "commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "stray")
+    commits["stray"] = _git(repo, "rev-parse", "HEAD")
+    return repo, commits
+
+
+# These three run the real git on a local repository, with no network.
+@pytest.mark.parametrize("name", ["fix", "tip"])
+def test_commit_on_the_reviewed_branch_is_accepted(tmp_path: Path, name: str) -> None:
+    repo, commits = _fork(tmp_path)
+    work = _work(tmp_path)
+    spec = _small_spec(source_repository=repo.as_uri(), source_commit=commits[name])
+
+    _fetch_source(run_process, spec, work, "pharos/5.3.39")
+
+    assert (work / "source" / "build" / "fix").read_text(encoding="utf-8") == "fix"
+
+
+def test_commit_off_the_reviewed_branch_is_refused(tmp_path: Path) -> None:
+    repo, commits = _fork(tmp_path)
+    work = _work(tmp_path)
+    spec = _small_spec(source_repository=repo.as_uri(), source_commit=commits["stray"])
+
+    # The repository serves the commit, so only the branch check can refuse it.
+    with pytest.raises(BuildError, match=r"is not on branch pharos/5\.3\.39"):
+        _fetch_source(run_process, spec, work, "pharos/5.3.39")
+
+    assert not (work / "source" / "build").exists()
+
+
+def test_missing_reviewed_branch_is_refused(tmp_path: Path) -> None:
+    repo, commits = _fork(tmp_path)
+    spec = _small_spec(source_repository=repo.as_uri(), source_commit=commits["fix"])
+
+    with pytest.raises(BuildError, match="git fetch of branch pharos/6 failed"):
+        _fetch_source(run_process, spec, _work(tmp_path), "pharos/6")
+
+
 def test_non_empty_work_directory_is_refused_before_anything_runs(
     tmp_path: Path,
 ) -> None:
@@ -745,6 +805,28 @@ def test_release_build_writes_the_outputs_and_the_record(tmp_path: Path) -> None
     assert (work / "tool" / "release.init.gradle").is_file()
 
 
+def test_release_commit_off_its_branch_stops_before_any_upstream_code(
+    tmp_path: Path,
+) -> None:
+    docker = ReleaseDocker()
+    runner = FakeRunner(
+        lambda args: Result(1, "") if "merge-base" in args else docker(args)
+    )
+    output = tmp_path / "out"
+
+    with pytest.raises(BuildError, match=r"is not on branch pharos/5\.3\.39"):
+        build_release(
+            _release_files(tmp_path),
+            tmp_path / "work",
+            output,
+            fetch=_publisher,
+            runner=runner,
+        )
+
+    assert _gradle_runs(runner) == []
+    assert not output.exists()
+
+
 def test_release_build_runs_the_fork_commit_on_amd64(tmp_path: Path) -> None:
     runner = FakeRunner(ReleaseDocker())
 
@@ -760,6 +842,11 @@ def test_release_build_runs_the_fork_commit_on_amd64(tmp_path: Path) -> None:
     assert fetch[-2:] == [
         "https://github.com/pharos-forks/spring-framework",
         FORK_COMMIT,
+    ]
+    branch = [args for args in runner.calls if "fetch" in args][1]
+    assert branch[-2:] == [
+        "https://github.com/pharos-forks/spring-framework",
+        "refs/heads/pharos/5.3.39",
     ]
     containers = [
         a for a in runner.calls if a[:2] in (["docker", "run"], ["docker", "pull"])

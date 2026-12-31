@@ -69,16 +69,16 @@ def test_attest_needs_the_comparison_and_runs_only_from_main() -> None:
 
 
 def test_build_job_timeout_leaves_twenty_minutes_over_the_phase_limits() -> None:
-    # Three git steps, the fetch, the pull, the tool, prepare, build and two docker
-    # calls. A release build runs no tests.
+    # Four git steps, the fetches of the commit and of its branch, the pull, the tool,
+    # prepare, build and two docker calls. A release build runs no tests.
     limits = (
-        3 * GIT_TIMEOUT
-        + SOURCE_TIMEOUT
+        4 * GIT_TIMEOUT
+        + 2 * SOURCE_TIMEOUT
         + PULL_TIMEOUT
         + TOOL_TIMEOUT
         + PREPARE_TIMEOUT
         + BUILD_TIMEOUT
         + 2 * DOCKER_TIMEOUT
     )
-    assert limits == 4200
+    assert limits == 4560
     assert _release_jobs()["build"]["timeout-minutes"] * 60 - limits >= 20 * 60

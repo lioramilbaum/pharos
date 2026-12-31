@@ -441,6 +441,8 @@ class BuildSpec(PharosModel):
 
 
 PROJECT_PATTERN = r"^:[A-Za-z0-9_\-]+$"
+# Reviewed fixes live on the pharos/ branches of a fork (#52).
+BRANCH_PATTERN = r"^pharos/[0-9A-Za-z]+([._\-][0-9A-Za-z]+)*$"
 # A plain file name, so a name in a build record cannot leave its directory.
 FILE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._+\-]*$"
 
@@ -480,6 +482,7 @@ class ReleaseSpec(PharosModel):
     release: int = Field(ge=1)
     toolchain: str = Field(min_length=1)
     source_repository: str = Field(pattern=HTTPS_PATTERN)
+    source_branch: str = Field(pattern=BRANCH_PATTERN)
     source_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
     platform: str = Field(pattern=r"^[a-z0-9]+/[a-z0-9]+$")
     # It is written into a Groovy init script, so its characters are restricted.

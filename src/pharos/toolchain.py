@@ -18,8 +18,9 @@ baseline starts from a clean Gradle cache and keeps its logs and reports.
 
 build_release() uses the same source, tool, prepare and build phases, with the pins of
 the toolchain spec and the patched source of a release spec, on the platform that spec
-names. It runs no tests. It records the SHA-256 of what was built and of every
-downloaded dependency, and returns a BuildRecord.
+names. The source commit must be on the reviewed branch that the release spec names. It
+runs no tests. It records the SHA-256 of what was built and of every downloaded
+dependency, and returns a BuildRecord.
 """
 
 import contextlib
@@ -356,8 +357,57 @@ def _java_version(runner: Runner, spec: BuildSpec, platform: str, log: Path) -> 
     return match.group(1)
 
 
-def _fetch_source(runner: Runner, spec: BuildSpec, work: Path) -> None:
-    """Fetch the pinned commit on the host, and make two copies without .git."""
+def _check_branch(
+    runner: Runner, spec: BuildSpec, git: Sequence[str], branch: str, log: Path
+) -> None:
+    """Refuse a commit that is not on the branch, in the repository it came from.
+
+    GitHub serves a commit of any fork in a network through every repository in it, so
+    fetching the commit does not show that it was merged to the reviewed branch.
+    """
+    _require(
+        _execute(
+            runner,
+            # tree:0 leaves out the files, since only the history is needed.
+            [
+                *git,
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--filter=tree:0",
+                spec.source_repository,
+                f"refs/heads/{branch}",
+            ],
+            SOURCE_TIMEOUT,
+            log,
+            "source",
+        ),
+        f"git fetch of branch {branch}",
+        log,
+    )
+    ancestor = _execute(
+        runner,
+        [*git, "merge-base", "--is-ancestor", spec.source_commit, "FETCH_HEAD"],
+        GIT_TIMEOUT,
+        log,
+        "source",
+    )
+    # Git exits with 1 for "not an ancestor". Any other failure is an error.
+    if ancestor.returncode == 1:
+        raise BuildError(
+            f"commit {spec.source_commit} is not on branch {branch} of "
+            f"{spec.source_repository}"
+        )
+    _require(ancestor, "git merge-base", log)
+
+
+def _fetch_source(
+    runner: Runner, spec: BuildSpec, work: Path, branch: str | None = None
+) -> None:
+    """Fetch the pinned commit on the host, and make two copies without .git.
+
+    With a branch, the commit must also be on it.
+    """
     log = work / "logs" / "source.log"
     source = work / "source"
     repo = source / "git"
@@ -394,6 +444,8 @@ def _fetch_source(runner: Runner, spec: BuildSpec, work: Path) -> None:
         raise BuildError(
             f"fetched commit {fetched} is not the pinned {spec.source_commit}"
         )
+    if branch is not None:
+        _check_branch(runner, spec, git, branch, log)
 
     archive = source / "source.tar"
     _require(
@@ -666,19 +718,24 @@ def _test_run(
 
 
 def _setup(
-    runner: Runner, spec: BuildSpec, work: Path, platform: str | None = None
+    runner: Runner,
+    spec: BuildSpec,
+    work: Path,
+    platform: str | None = None,
+    branch: str | None = None,
 ) -> tuple[str, str]:
     """Pull the image, then fetch the source and Gradle into the work directory.
 
     Returns the platform and the JDK version. The platform is the Docker server's
     unless one is given. The server is asked either way, to check that Docker runs.
+    With a branch, the source commit must be on it.
     """
     log = work / "logs" / "setup.log"
     server = _server_platform(runner, log)
     platform = platform or server
     _pull_image(runner, spec, platform, log)
     java = _java_version(runner, spec, platform, log)
-    _fetch_source(runner, spec, work)
+    _fetch_source(runner, spec, work, branch)
     _fetch_tool(runner, spec, work, platform)
     return platform, java
 
@@ -798,7 +855,7 @@ def _build_release(
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise BuildError(f"{output} is not an empty directory; use a new one")
     _start_work_dir(work)
-    platform, java = _setup(runner, spec, work, release.platform)
+    platform, java = _setup(runner, spec, work, release.platform, release.source_branch)
     (work / "tool" / RELEASE_INIT_SCRIPT).write_text(
         release_init_script(release), encoding="utf-8"
     )
