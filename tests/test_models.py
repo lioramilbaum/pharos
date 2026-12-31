@@ -12,6 +12,7 @@ from pharos.models import (
     BuildBaseline,
     BuildSpec,
     CandidatePatch,
+    DependencyPins,
     ReleaseSpec,
     ReviewDecision,
     SignedBuild,
@@ -463,3 +464,18 @@ def test_invalid_release_spec_rejected(mutate: Mutate) -> None:
     mutate(data)
     with pytest.raises(ValidationError):
         ReleaseSpec.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "dependencies",
+    [
+        {},
+        {"org.a/x/1.0/abc/x-1.0.jar": "0" * 63},
+        {"org.a/x/1.0/x-1.0.jar": "0" * 64},
+        {"org.a/x/../abc/x-1.0.jar": "0" * 64},
+        {"/org.a/x/1.0/abc/x-1.0.jar": "0" * 64},
+    ],
+)
+def test_invalid_dependency_pins_rejected(dependencies: dict[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        DependencyPins.model_validate({"dependencies": dependencies})

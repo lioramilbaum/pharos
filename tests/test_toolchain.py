@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import subprocess
 import sys
 import tarfile
@@ -12,7 +13,7 @@ import yaml
 from conftest import BASELINE_PATH, RELEASE_SPEC_PATH, REPO, SPEC_PATH
 
 from pharos.advisories import Response
-from pharos.models import BuildBaseline, BuildSpec
+from pharos.models import BuildBaseline, BuildSpec, DependencyPins
 from pharos.toolchain import (
     BUILD_TIMEOUT,
     DOCKER_TIMEOUT,
@@ -40,6 +41,7 @@ from pharos.toolchain import (
     gradle_command,
     load_release_spec,
     load_spec,
+    pin_dependencies,
     run_process,
 )
 
@@ -653,6 +655,7 @@ FORK_COMMIT = "78f960b4b39a65d63fe2cf5f453f875663b56090"
 DATA_BINDER = "org/springframework/validation/DataBinder.class"
 MAIN_JAR = "spring-context-5.3.39.1-pharos.jar"
 CACHE_KEY = "org.example/demo/1.0/abc/demo-1.0.jar"
+DEPENDENCY_SHA256 = hashlib.sha256(b"dependency").hexdigest()
 INIT = "/tool/release.init.gradle"
 
 
@@ -678,10 +681,18 @@ def _release_files(tmp_path: Path, **updates: object) -> Path:
     )
     release = yaml.safe_load(RELEASE_SPEC_PATH.read_text(encoding="utf-8"))
     release["toolchain"] = "toolchain.yaml"
+    release["dependencies"] = "pins.json"
     release.update(updates)
     path = tmp_path / "release.yaml"
     path.write_text(yaml.safe_dump(release), encoding="utf-8")
+    _pin(tmp_path, {CACHE_KEY: DEPENDENCY_SHA256})
     return path
+
+
+def _pin(tmp_path: Path, dependencies: dict[str, str]) -> None:
+    (tmp_path / "pins.json").write_text(
+        json.dumps({"dependencies": dependencies}), encoding="utf-8"
+    )
 
 
 class ReleaseDocker:
@@ -694,7 +705,9 @@ class ReleaseDocker:
         missing: str | None = None,
         symlink: str | None = None,
         linked_directory: Path | None = None,
+        source_file: str = "README",
     ) -> None:
+        self.source_file = source_file
         self.jar = jar
         self.missing = missing
         self.symlink = symlink
@@ -708,7 +721,7 @@ class ReleaseDocker:
         if "archive" in args:
             output = next(a for a in args if a.startswith("--output="))
             with tarfile.open(output.removeprefix("--output="), "w") as tar:
-                tar.addfile(tarfile.TarInfo("README"), io.BytesIO())
+                tar.addfile(tarfile.TarInfo(self.source_file), io.BytesIO())
             return Result(0, "")
         if args[:2] != ["docker", "run"]:
             return Result(0, "")
@@ -775,6 +788,8 @@ def test_committed_release_spec_matches_its_toolchain_spec() -> None:
     assert release.source_commit == FORK_COMMIT
     assert release.platform == "linux/amd64"
     assert release.version == "5.3.39.1-pharos"
+    pins = RELEASE_SPEC_PATH.parent / release.dependencies
+    assert DependencyPins.model_validate_json(pins.read_bytes()).dependencies
 
 
 def test_release_build_writes_the_outputs_and_the_record(tmp_path: Path) -> None:
@@ -961,3 +976,97 @@ def test_release_spec_that_disagrees_with_its_toolchain_is_refused(
         )
 
     assert runner.calls == []
+
+
+def test_release_build_gives_gradle_the_pins_in_both_phases(tmp_path: Path) -> None:
+    runner = FakeRunner(ReleaseDocker())
+    work = tmp_path / "work"
+
+    build_release(
+        _release_files(tmp_path),
+        work,
+        tmp_path / "out",
+        fetch=_publisher,
+        runner=runner,
+    )
+
+    for run in _gradle_runs(runner):
+        assert run[run.index("--dependency-verification") + 1] == "strict"
+    for copy in ("prepare", "build"):
+        metadata = work / "source" / copy / "gradle" / "verification-metadata.xml"
+        assert DEPENDENCY_SHA256 in metadata.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "pins",
+    [
+        {CACHE_KEY: "0" * 64},
+        {"org.example/other/1.0/abc/other-1.0.jar": DEPENDENCY_SHA256},
+        {
+            CACHE_KEY: DEPENDENCY_SHA256,
+            "org.example/other/1.0/abc/other-1.0.jar": "0" * 64,
+        },
+    ],
+)
+def test_dependency_that_is_not_as_pinned_stops_before_the_build_phase(
+    tmp_path: Path, pins: dict[str, str]
+) -> None:
+    spec_path = _release_files(tmp_path)
+    _pin(tmp_path, pins)
+    runner = FakeRunner(ReleaseDocker())
+
+    with pytest.raises(BuildError, match="the dependencies differ from the pinned"):
+        build_release(
+            spec_path,
+            tmp_path / "work",
+            tmp_path / "out",
+            fetch=_publisher,
+            runner=runner,
+        )
+
+    assert len(_gradle_runs(runner)) == 1
+    assert not (tmp_path / "out").exists()
+
+
+def test_missing_pins_file_is_refused_before_anything_runs(tmp_path: Path) -> None:
+    spec_path = _release_files(tmp_path)
+    (tmp_path / "pins.json").unlink()
+    runner = FakeRunner(ReleaseDocker())
+
+    with pytest.raises(BuildError, match=r"pins\.json"):
+        build_release(
+            spec_path,
+            tmp_path / "work",
+            tmp_path / "out",
+            fetch=_publisher,
+            runner=runner,
+        )
+
+    assert not runner.calls
+
+
+def test_verification_file_in_the_source_is_refused(tmp_path: Path) -> None:
+    runner = FakeRunner(ReleaseDocker(source_file="gradle/verification-metadata.xml"))
+
+    with pytest.raises(BuildError, match="the source already has gradle/verification"):
+        build_release(
+            _release_files(tmp_path),
+            tmp_path / "work",
+            tmp_path / "out",
+            fetch=_publisher,
+            runner=runner,
+        )
+
+    assert not _gradle_runs(runner)
+
+
+def test_pin_dependencies_runs_only_the_prepare_phase(tmp_path: Path) -> None:
+    spec_path = _release_files(tmp_path)
+    (tmp_path / "pins.json").unlink()
+    runner = FakeRunner(ReleaseDocker())
+
+    pins = pin_dependencies(spec_path, tmp_path / "work", runner=runner)
+
+    assert pins.dependencies == {CACHE_KEY: DEPENDENCY_SHA256}
+    (run,) = _gradle_runs(runner)
+    assert "--dependency-verification" not in run

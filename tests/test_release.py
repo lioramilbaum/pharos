@@ -4,6 +4,7 @@ import os
 import zipfile
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import pytest
 from conftest import RELEASE_SPEC_PATH, fixture_path
@@ -11,11 +12,13 @@ from conftest import RELEASE_SPEC_PATH, fixture_path
 from pharos.baseline import compare_jars
 from pharos.models import ArtifactComparison, ArtifactRef, ReleaseSpec
 from pharos.release import (
+    check_dependencies,
     check_release_jar,
     compare_builds,
     dependency_hashes,
     expected_version_differences,
     release_init_script,
+    verification_metadata,
 )
 from pharos.toolchain import load_release_spec
 
@@ -196,6 +199,72 @@ def test_symlinked_cache_directory_is_refused(tmp_path: Path) -> None:
 
 
 JAR = "spring-context-5.3.39.1-pharos.jar"
+
+
+NS = "{https://schema.gradle.org/dependency-verification}"
+
+
+def test_verification_metadata_lists_every_pin() -> None:
+    root = ElementTree.fromstring(
+        verification_metadata(
+            {
+                "org.a/x/1.0/abc/x-1.0.jar": "1" * 64,
+                "org.a/x/1.0/def/x-1.0.pom": "2" * 64,
+                "org.a/x/2.0/abc/x-2.0.jar": "3" * 64,
+            }
+        )
+    )
+
+    assert root.findtext(f"{NS}configuration/{NS}verify-metadata") == "true"
+    assert root.find(f".//{NS}trusted-artifacts") is None
+    listed = {
+        (component.get("group"), component.get("version"), artifact.get("name")): [
+            checksum.get("value") for checksum in artifact
+        ]
+        for component in root.iter(f"{NS}component")
+        for artifact in component
+    }
+    assert listed == {
+        ("org.a", "1.0", "x-1.0.jar"): ["1" * 64],
+        ("org.a", "1.0", "x-1.0.pom"): ["2" * 64],
+        ("org.a", "2.0", "x-2.0.jar"): ["3" * 64],
+    }
+
+
+def test_verification_metadata_accepts_both_files_of_one_name() -> None:
+    root = ElementTree.fromstring(
+        verification_metadata(
+            {
+                "org.a/x/1.0/abc/x-1.0.pom": "1" * 64,
+                "org.a/x/1.0/def/x-1.0.pom": "2" * 64,
+            }
+        )
+    )
+
+    (artifact,) = root.iter(f"{NS}artifact")
+    assert [e.get("value") for e in artifact.iter() if e.get("value")] == [
+        "1" * 64,
+        "2" * 64,
+    ]
+
+
+def test_dependencies_equal_to_the_pins_are_accepted() -> None:
+    check_dependencies({"a": "1" * 64}, {"a": "1" * 64})
+
+
+@pytest.mark.parametrize(
+    ("found", "message"),
+    [
+        ({"a": "1" * 64, "b": "2" * 64}, "b is not pinned"),
+        ({}, "a is pinned but was not downloaded"),
+        ({"a": "2" * 64}, f"a has sha256 {'2' * 64}, not the pinned one"),
+    ],
+)
+def test_dependencies_that_differ_from_the_pins_are_refused(
+    found: dict[str, str], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        check_dependencies({"a": "1" * 64}, found)
 
 
 def _record(directory: Path, content: bytes = b"jar", **updates: Any) -> Path:

@@ -19,8 +19,10 @@ baseline starts from a clean Gradle cache and keeps its logs and reports.
 build_release() uses the same source, tool, prepare and build phases, with the pins of
 the toolchain spec and the patched source of a release spec, on the platform that spec
 names. The source commit must be on the reviewed branch that the release spec names. It
-runs no tests. It records the SHA-256 of what was built and of every downloaded
-dependency, and returns a BuildRecord.
+runs no tests. Every dependency must be one of the pinned files that the release spec
+names. It records the SHA-256 of what was built and of every downloaded dependency, and
+returns a BuildRecord. pin_dependencies() runs the same prepare phase without the pins,
+and returns what it downloaded, for a person to review.
 """
 
 import contextlib
@@ -50,13 +52,17 @@ from pharos.models import (
     BuildRecord,
     BuildSpec,
     ChangedEntry,
+    DependencyPins,
     ReleaseSpec,
 )
 from pharos.release import (
+    VERIFICATION_FILE,
+    check_dependencies,
     check_release_jar,
     dependency_hashes,
     expected_version_differences,
     release_init_script,
+    verification_metadata,
 )
 
 MEMORY = "6g"
@@ -818,14 +824,12 @@ def _built_outputs(release: ReleaseSpec, copy: Path) -> list[tuple[Path, str]]:
     return outputs
 
 
-def _build_release(
-    spec_path: Path,
-    work: Path,
-    output: Path,
-    *,
-    fetch: Fetch,
-    runner: Runner,
-) -> BuildRecord:
+def _load_release(spec_path: Path) -> tuple[ReleaseSpec, Path, BuildSpec]:
+    """The release spec, the path of its toolchain spec, and the build spec they make.
+
+    The pins stay those of the toolchain spec. Only the source and what is built from it
+    change.
+    """
     release = load_release_spec(spec_path)
     toolchain_path = spec_path.parent / release.toolchain
     toolchain = load_spec(toolchain_path)
@@ -837,11 +841,7 @@ def _build_release(
             f"{spec_path} does not match {toolchain_path}: the package and the base "
             "version must be the same"
         )
-    spec_sha256 = hashlib.sha256(spec_path.read_bytes()).hexdigest()
-    toolchain_sha256 = hashlib.sha256(toolchain_path.read_bytes()).hexdigest()
     jar_path = next(o.path for o in release.outputs if o.name == release.jar_name)
-    # The pins stay those of the toolchain spec. Only the source and what is built from
-    # it change.
     spec = toolchain.model_copy(
         update={
             "source_repository": release.source_repository,
@@ -852,15 +852,44 @@ def _build_release(
             "expected_differences": expected_version_differences(release),
         }
     )
-    if output.exists() and (not output.is_dir() or any(output.iterdir())):
-        raise BuildError(f"{output} is not an empty directory; use a new one")
+    return release, toolchain_path, spec
+
+
+def _write_verification(copy: Path, pins: DependencyPins) -> None:
+    """Add Gradle's verification file to a copy of the source. The fork has none."""
+    path = copy / VERIFICATION_FILE
+    path.parent.mkdir(exist_ok=True)
+    try:
+        with path.open("xb") as handle:
+            handle.write(verification_metadata(pins.dependencies))
+    except FileExistsError as exc:
+        raise BuildError(f"the source already has {VERIFICATION_FILE}") from exc
+
+
+def _prepare_release(
+    runner: Runner,
+    release: ReleaseSpec,
+    spec: BuildSpec,
+    work: Path,
+    pins: DependencyPins | None,
+) -> tuple[str, str, list[str], dict[str, str]]:
+    """Set up the work directory and run the prepare phase, which has network access.
+
+    Returns the platform, the JDK version, the extra Gradle arguments for the build
+    phase, and the hashes of the downloaded dependencies. They are not checked when pins
+    is None.
+    """
     _start_work_dir(work)
     platform, java = _setup(runner, spec, work, release.platform, release.source_branch)
     (work / "tool" / RELEASE_INIT_SCRIPT).write_text(
         release_init_script(release), encoding="utf-8"
     )
-    init = ["-I", f"{TOOL}/{RELEASE_INIT_SCRIPT}"]
-
+    extra = ["-I", f"{TOOL}/{RELEASE_INIT_SCRIPT}"]
+    if pins is not None:
+        for name in ("prepare", "build"):
+            _write_verification(work / "source" / name, pins)
+        # On the command line, so that the source's gradle.properties cannot weaken it.
+        extra += ["--dependency-verification", "strict"]
     prepared = _gradle(
         runner,
         spec,
@@ -872,14 +901,36 @@ def _build_release(
         timeout=PREPARE_TIMEOUT,
         offline=False,
         network=None,
-        extra=init,
+        extra=extra,
     )
     _require(prepared, "prepare", work / "logs" / "prepare.log")
     # Hashed now, before upstream code runs again and could change the cache.
     dependencies = dependency_hashes(work / "gradle-home")
+    if pins is not None:
+        check_dependencies(pins.dependencies, dependencies)
+    return platform, java, extra, dependencies
+
+
+def _build_release(
+    spec_path: Path,
+    work: Path,
+    output: Path,
+    *,
+    fetch: Fetch,
+    runner: Runner,
+) -> BuildRecord:
+    release, toolchain_path, spec = _load_release(spec_path)
+    pins = _load_yaml(spec_path.parent / release.dependencies, DependencyPins)
+    spec_sha256 = hashlib.sha256(spec_path.read_bytes()).hexdigest()
+    toolchain_sha256 = hashlib.sha256(toolchain_path.read_bytes()).hexdigest()
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise BuildError(f"{output} is not an empty directory; use a new one")
+    platform, java, extra, dependencies = _prepare_release(
+        runner, release, spec, work, pins
+    )
 
     copy = work / "source" / "build"
-    built = _build(runner, spec, work, platform, copy, extra=init)
+    built = _build(runner, spec, work, platform, copy, extra=extra)
     files = _built_outputs(release, copy)
     comparison = _compare(spec, built, fetch, work, release.changed_entries)
     check_release_jar(release, comparison)
@@ -927,5 +978,23 @@ def build_release(
             fetch=fetch,
             runner=runner,
         )
+    except (OSError, ValueError) as exc:
+        raise BuildError(str(exc)) from exc
+
+
+def pin_dependencies(
+    spec_path: Path, work: Path, *, runner: Runner = run_process
+) -> DependencyPins:
+    """Run only the prepare phase of a release, and return the files it downloaded.
+
+    They are not checked against anything, so a person must review them before they are
+    committed.
+    """
+    try:
+        release, _, spec = _load_release(spec_path)
+        *_, dependencies = _prepare_release(
+            runner, release, spec, work.absolute(), None
+        )
+        return DependencyPins(dependencies=dependencies)
     except (OSError, ValueError) as exc:
         raise BuildError(str(exc)) from exc
