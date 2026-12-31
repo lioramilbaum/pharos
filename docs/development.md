@@ -150,9 +150,9 @@ uv run pharos validate build-record build-work/out1/build-record.json
 ```
 
 - The output directory gets the jar, sources jar, javadoc jar, POM, Gradle module
-  file and `build-record.json`. The record names the source commit, the spec and
-  toolchain spec hashes, the image, platform, JDK and Gradle versions, and the
-  SHA-256 of each file and of each dependency in the Gradle cache.
+  file, [SBOM](#the-sbom) and `build-record.json`. The record names the source
+  commit, the spec and toolchain spec hashes, the image, platform, JDK and Gradle
+  versions, and the SHA-256 of each file and of each dependency in the Gradle cache.
 - The build fails, and writes nothing, unless the jar differs from the published
   one only in the entries the release spec lists, and each of those differs. An entry
   in `changed_entries` must also have the SHA-256 pinned there. See
@@ -261,6 +261,26 @@ compares the two:
 A person must review each `published_sha256`. Compare the file with the checksum that
 Maven Central publishes for it, in the file with the same name and `.sha1` at the end.
 
+### The SBOM
+
+`<artifact>-<version>.cdx.json` is the SBOM, as [CycloneDX](https://cyclonedx.org/) 1.6
+JSON. Pharos makes it from the POM and the main jar, after both passed the checks above:
+
+- `metadata.component` is the package, with the SHA-256 of the main jar and the license
+  that the POM names.
+- `components` and `dependencies` are the direct dependencies in the POM. The build fails
+  if the POM has anything that could make this list incomplete, for example a parent POM
+  or a dependency without a version.
+
+It does not list:
+
+- The dependencies of the dependencies. The SBOM says that these are unknown.
+- Optional libraries that the package can use but its POM does not name.
+- The files that only the build uses. They are under `dependencies` in the build record.
+
+The SBOM has no timestamp, and its serial number is made from its content. So the two
+builds write the same bytes, and `pharos compare-builds` compares it like the other files.
+
 ### Verifying the provenance
 
 1. Verify the build record:
@@ -310,6 +330,8 @@ Level 3 is the aim. It is not claimed. The known gaps are:
   listed changed entry with the pinned and with other content.
 - `tests/test_release.py` covers the release init script, the allowed differences in
   each file, the dependency hashes and pins, and the comparison of two builds.
+- `tests/test_sbom.py` covers what the SBOM lists, that equal builds give the same SBOM,
+  and the POMs that are refused.
 - `tests/test_toolchain.py` checks the Gradle flags (no build cache, the worker
   cap, offline builds and tests with no network), the pinned image, the source
   commit check, the reviewed branch check, the pinned dependencies, the refused

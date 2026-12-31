@@ -700,8 +700,14 @@ def _other_files(version: str, jar: bytes, source: bytes) -> dict[str, bytes]:
         "-sources.jar": _entry(DATA_BINDER_SOURCE, source),
         "-javadoc.jar": _entry("index.html", version.encode()),
         ".pom": (
-            "<project>\n  <artifactId>spring-context</artifactId>\n"
-            f"  <version>{version}</version>\n</project>\n"
+            "<project>\n  <groupId>org.springframework</groupId>\n"
+            "  <artifactId>spring-context</artifactId>\n"
+            f"  <version>{version}</version>\n"
+            "  <dependencies>\n    <dependency>\n"
+            "      <groupId>org.springframework</groupId>\n"
+            "      <artifactId>spring-core</artifactId>\n"
+            "      <version>5.3.39</version>\n"
+            "    </dependency>\n  </dependencies>\n</project>\n"
         ).encode(),
         ".module": json.dumps(module, indent=2).encode(),
     }
@@ -860,7 +866,7 @@ def test_release_build_writes_the_outputs_and_the_record(tmp_path: Path) -> None
 
     names = sorted(path.name for path in output.iterdir())
     assert names == sorted(record.outputs)
-    assert len(names) == 5
+    assert len(names) == 6
     assert "spring-context-5.3.39.1-pharos.pom" in names
     assert "spring-context-5.3.39.1-pharos.module" in names
     for name, digest in record.outputs.items():
@@ -876,6 +882,27 @@ def test_release_build_writes_the_outputs_and_the_record(tmp_path: Path) -> None
         == hashlib.sha256((tmp_path / "toolchain.yaml").read_bytes()).hexdigest()
     )
     assert (work / "tool" / "release.init.gradle").is_file()
+
+
+def test_release_build_writes_the_sbom_of_the_built_files(tmp_path: Path) -> None:
+    outputs = [tmp_path / "out1", tmp_path / "out2"]
+    for number, output in enumerate(outputs):
+        record = build_release(
+            _release_files(tmp_path),
+            tmp_path / f"work{number}",
+            output,
+            fetch=_publisher,
+            runner=FakeRunner(ReleaseDocker()),
+        )
+
+    name = "spring-context-5.3.39.1-pharos.cdx.json"
+    first, second = ((output / name).read_bytes() for output in outputs)
+    assert first == second
+    sbom = json.loads(first)
+    assert sbom["metadata"]["component"]["hashes"] == [
+        {"alg": "SHA-256", "content": record.outputs[MAIN_JAR]}
+    ]
+    assert [component["name"] for component in sbom["components"]] == ["spring-core"]
 
 
 def test_release_commit_off_its_branch_stops_before_any_upstream_code(

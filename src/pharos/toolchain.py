@@ -20,9 +20,10 @@ build_release() uses the same source, tool, prepare and build phases, with the p
 the toolchain spec and the patched source of a release spec, on the platform that spec
 names. The source commit must be on the reviewed branch that the release spec names. It
 runs no tests. Every dependency must be one of the pinned files that the release spec
-names. It records the SHA-256 of what was built and of every downloaded dependency, and
-returns a BuildRecord. pin_dependencies() runs the same prepare phase without the pins,
-and returns what it downloaded, for a person to review.
+names. It writes an SBOM beside the built files, records the SHA-256 of all of them and
+of every downloaded dependency, and returns a BuildRecord. pin_dependencies() runs the
+same prepare phase without the pins, and returns what it downloaded, for a person to
+review.
 """
 
 import contextlib
@@ -69,6 +70,7 @@ from pharos.release import (
     release_init_script,
     verification_metadata,
 )
+from pharos.sbom import release_sbom
 
 MEMORY = "6g"
 # Gradle runs one worker per CPU by default. Here that is 8, each test worker has a 1 GB
@@ -1009,6 +1011,10 @@ def _build_release(
     comparison = _compare(spec, built, fetch, work, release.changed_entries)
     check_release_jar(release, comparison)
     _check_other_outputs(release, spec, files, built, fetch, work)
+    # From the checked files, so nothing in it comes only from the upstream build.
+    pom = next(path for path, name in files if name == release.pom_name)
+    jar_sha256 = hashlib.sha256(built.read_bytes()).hexdigest()
+    sbom = release_sbom(release, pom.read_bytes(), jar_sha256)
 
     output.mkdir(parents=True, exist_ok=True)
     hashes: dict[str, str] = {}
@@ -1016,6 +1022,8 @@ def _build_release(
         target = output / name
         shutil.copyfile(path, target)
         hashes[name] = hashlib.sha256(target.read_bytes()).hexdigest()
+    (output / release.sbom_name).write_bytes(sbom)
+    hashes[release.sbom_name] = hashlib.sha256(sbom).hexdigest()
     return BuildRecord(
         package=release.package,
         version=release.version,

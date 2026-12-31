@@ -441,6 +441,10 @@ def _no_main_jar(data: dict[str, Any]) -> None:
     del data["outputs"][0]
 
 
+def _no_pom(data: dict[str, Any]) -> None:
+    data["outputs"] = [o for o in data["outputs"] if not o["name"].endswith(".pom")]
+
+
 @pytest.mark.parametrize(
     "mutate",
     [
@@ -452,6 +456,8 @@ def _no_main_jar(data: dict[str, Any]) -> None:
         _output_name("spring-context-5.3.39.1-pharos.jar"),
         _overlapping_entries,
         _no_main_jar,
+        _no_pom,
+        _output_name("spring-context-5.3.39.1-pharos.cdx.json"),
         lambda d: d.update(release=0),
         lambda d: d["outputs"][0].update(published_sha256="0" * 64),
         lambda d: d["outputs"][1].pop("published_sha256"),
