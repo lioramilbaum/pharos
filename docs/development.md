@@ -187,7 +187,9 @@ The release itself is built by `.github/workflows/release.yml`, started by hand
 with `workflow_dispatch`. It calls `release-build.yml`, which builds twice on
 separate runners, compares the two builds and, only on `main`, attests the files.
 It publishes nothing: the files, the build record and the attestation bundle are
-workflow artifacts.
+workflow artifacts. The compare job passes the SHA-256 of each file it compared to the
+attest job, which downloads the files again. The attest job fails, and attests nothing,
+unless it has exactly those files.
 
 ### Pinned dependencies
 
@@ -288,13 +290,12 @@ Level 3 is the aim. It is not claimed. The known gaps are:
 - Dependencies are pinned, but the first pins came from a build. They were compared
   with the checksums that the repositories publish, which does not show that the files
   were good when they were published.
-- The fork commit is in the attested build record. The provenance statement is
-  made from the workflow run, so it is expected to name this repository's commit
-  and not the fork commit. This has not been checked on a real attestation.
+- The provenance statement does not name the fork commit. It is made from the workflow
+  run, so it names this repository's commit, as the attestation of
+  [Release run 52622124242](https://github.com/lioramilbaum/pharos/actions/runs/52622124242)
+  shows. The fork commit is only in the attested build record.
 - The caller and the reusable workflow are in one repository, so the same
   maintainers can change both.
-- Files pass from the build job to the attest job as workflow artifacts. The
-  compare and attest jobs download the artifact separately.
 - The content of the HTML pages in the javadoc jar is not compared with the published
   pages.
 - The prepare phase runs build code with network access, and its whole Gradle home
@@ -335,7 +336,9 @@ Level 3 is the aim. It is not claimed. The known gaps are:
 - `tests/test_cli.py` covers the `pharos` command, including `advisories`,
   `usage`, `rank`, `build`, `pin-dependencies` and `compare-builds`.
 - `tests/test_tooling.py` checks the workflows: the `uv` version, actions pinned
-  to commits, and the write permissions and time limit of the release build.
+  to commits, and the write permissions and time limit of the release build. It also
+  runs the workflow's own check that the files to attest are the compared ones, with
+  the same files and with changed, added and missing ones.
 
 Stage modules in `src/pharos/stages/` raise `NotImplementedError` until their
 issue is implemented. The error names the issue.
