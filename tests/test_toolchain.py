@@ -44,6 +44,7 @@ from pharos.toolchain import (
     pin_dependencies,
     run_process,
 )
+from pharos.vex import release_vex
 
 PLATFORM = "linux/arm64"
 COMMIT = "f1b128b88d734670b4e1842e9ecf41f5252c778d"
@@ -866,7 +867,7 @@ def test_release_build_writes_the_outputs_and_the_record(tmp_path: Path) -> None
 
     names = sorted(path.name for path in output.iterdir())
     assert names == sorted(record.outputs)
-    assert len(names) == 6
+    assert len(names) == 7
     assert "spring-context-5.3.39.1-pharos.pom" in names
     assert "spring-context-5.3.39.1-pharos.module" in names
     for name, digest in record.outputs.items():
@@ -903,6 +904,24 @@ def test_release_build_writes_the_sbom_of_the_built_files(tmp_path: Path) -> Non
         {"alg": "SHA-256", "content": record.outputs[MAIN_JAR]}
     ]
     assert [component["name"] for component in sbom["components"]] == ["spring-core"]
+
+
+def test_release_build_writes_the_vex_of_the_built_jar(tmp_path: Path) -> None:
+    spec_path = _release_files(tmp_path)
+    output = tmp_path / "out"
+
+    record = build_release(
+        spec_path,
+        tmp_path / "work",
+        output,
+        fetch=_publisher,
+        runner=FakeRunner(ReleaseDocker()),
+    )
+
+    built = (output / "spring-context-5.3.39.1-pharos.vex.json").read_bytes()
+    jar_sha256 = record.outputs[MAIN_JAR]
+    assert built == release_vex(load_release_spec(spec_path), jar_sha256)
+    assert jar_sha256 in built.decode()
 
 
 def test_release_commit_off_its_branch_stops_before_any_upstream_code(

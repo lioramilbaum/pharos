@@ -56,3 +56,22 @@ changed_sources:
   - path: org/springframework/validation/DataBinder.java
     reason: The fix for CVE-2024-38820.
     sha256: 836290178698d84e846fd25684a1eec99456f49b309588220f961a3a78d64447
+# What the VEX file says about this package. A person reviews every status and sets
+# reviewed_at. docs/development.md says how.
+vex:
+  reviewed_at: 2026-12-31T14:00:00Z
+  fixed:
+    - id: CVE-2024-38820
+      aliases: [GHSA-4gc7-5j7h-4qph]
+  affected:
+    - id: CVE-2025-22233
+      aliases: [GHSA-4wp7-92pw-q264]
+      action: >-
+        Bind requests to an object that has only the fields a client may set, so that no
+        field has to be blocked with setDisallowedFields. Spring Framework 7.0.12 is not
+        affected. No public 5.3 version has a fix.
+    - id: CVE-2026-123897
+      action: >-
+        Do not bind untrusted input with a DataBinder that uses direct field access, which
+        is off by default. Spring Framework 7.0.12 is not affected. No public 5.3 version
+        has a fix.

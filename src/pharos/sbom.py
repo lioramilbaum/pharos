@@ -21,9 +21,14 @@ SPEC_VERSION = "1.6"
 SCOPES = ("compile", "runtime")
 
 
+def package_purl(package: str, version: str) -> str:
+    group, _, name = package.partition(":")
+    return f"pkg:maven/{group}/{name}@{quote(version, safe='')}"
+
+
 def _component(package: str, version: str) -> dict[str, Any]:
     group, _, name = package.partition(":")
-    purl = f"pkg:maven/{group}/{name}@{quote(version, safe='')}"
+    purl = package_purl(package, version)
     return {
         "type": "library",
         "bom-ref": purl,
