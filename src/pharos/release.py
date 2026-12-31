@@ -83,10 +83,15 @@ def expected_version_differences(spec: ReleaseSpec) -> tuple[ExpectedDifference,
 def check_release_jar(spec: ReleaseSpec, comparison: ArtifactComparison) -> None:
     """Raise ValueError unless exactly the listed entries differ, in the allowed way.
 
-    A listed entry that does not differ is an error too: the jar then lacks the fix, or
+    A changed entry must have the content that was reviewed, by its pinned SHA-256. A
+    listed entry that does not differ is an error too: the jar then lacks the fix, or
     was not built with the Pharos version.
     """
-    unexpected = [d.path for d in comparison.differences if not d.expected]
+    unexpected = [
+        f"{d.path} ({d.reason})" if d.reason else d.path
+        for d in comparison.differences
+        if not d.expected
+    ]
     if unexpected:
         raise ValueError(f"unexpected differences in {', '.join(unexpected)}")
     listed = [*spec.version_only_entries]

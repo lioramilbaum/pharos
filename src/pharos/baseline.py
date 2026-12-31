@@ -160,9 +160,9 @@ def compare_jars(
 
     A content difference is expected only when its entry is listed in expected and the
     two sides are equal after that entry's pattern is removed, or when the entry is
-    listed in changed, where any content is expected. An entry that is added or removed
-    is never expected. Raises ValueError when either jar has two entries with the same
-    name.
+    listed in changed and the built side has the SHA-256 pinned there. An entry that is
+    added or removed is never expected. Raises ValueError when either jar has two
+    entries with the same name.
     """
     with zipfile.ZipFile(built) as left, zipfile.ZipFile(published) as right:
         built_names = left.namelist()
@@ -171,7 +171,7 @@ def compare_jars(
             if len(set(names)) != len(names):
                 raise ValueError("a jar has duplicate entry names")
         rules = {rule.path: rule for rule in expected}
-        reasons = {entry.path: entry.reason for entry in changed}
+        pinned = {entry.path: entry for entry in changed}
         built_set = set(built_names)
         published_set = set(published_names)
         common = sorted(built_set & published_set)
@@ -191,18 +191,25 @@ def compare_jars(
             if before == after:
                 continue
             rule = rules.get(name)
-            reason = reasons.get(name)
-            if (
-                reason is None
-                and rule is not None
-                and _equal_without(before, after, rule.pattern)
-            ):
+            entry = pinned.get(name)
+            allowed = False
+            reason = None
+            if entry is not None:
+                digest = hashlib.sha256(before).hexdigest()
+                allowed = digest == entry.sha256
+                reason = (
+                    entry.reason
+                    if allowed
+                    else f"it has sha256 {digest}, not the pinned one"
+                )
+            elif rule is not None and _equal_without(before, after, rule.pattern):
+                allowed = True
                 reason = rule.reason
             differences.append(
                 EntryDifference(
                     path=name,
                     kind="content",
-                    expected=reason is not None,
+                    expected=allowed,
                     reason=reason,
                 )
             )

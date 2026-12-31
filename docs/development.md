@@ -154,7 +154,9 @@ uv run pharos validate build-record build-work/out1/build-record.json
   toolchain spec hashes, the image, platform, JDK and Gradle versions, and the
   SHA-256 of each file and of each dependency in the Gradle cache.
 - The build fails, and writes nothing, unless the jar differs from the published
-  one only in the entries the release spec lists, and each of those differs.
+  one only in the entries the release spec lists, and each of those differs. An entry
+  in `changed_entries` must also have the SHA-256 pinned there. See
+  [Changed entries](#changed-entries).
 - The build also fails, before it runs any upstream code, unless the source commit is
   on `source_branch` in `source_repository`. GitHub serves a commit from any fork in a
   network through any repository in it, so the commit SHA alone does not show that.
@@ -214,6 +216,26 @@ nothing. A person must review every new or changed entry. Do not accept a hash o
 because a build produced it: compare it with the checksum that the repository
 publishes for the file, and check that the release needs the dependency.
 
+### Changed entries
+
+`changed_entries` in the release spec lists the entries of the main jar that the fix
+changes, each with the SHA-256 of the reviewed content. For any other content the build
+fails, and names the entry and the SHA-256 that it found.
+
+A person must review every new or changed SHA-256. Do not accept one only because a
+build produced it. For a class file, compile its source file without the build and
+compare the result:
+
+1. Read the difference between the source file at the upstream tag and at
+   `source_commit`. It must be the reviewed fix and nothing else.
+2. Compile both files with the `javac` in the image that the toolchain spec pins. Use
+   the options of the upstream build, and the published jars of the base version as the
+   class path. For Spring Framework 5.3 the options are
+   `-proc:none -g -parameters -encoding UTF-8 -source 1.8 -target 1.8`.
+3. The class from the upstream file must be identical to the class in the published
+   jar. This shows that the options and the compiler are right.
+4. The class from the file at `source_commit` must have the pinned SHA-256.
+
 ### Verifying the provenance
 
 1. Verify the build record:
@@ -255,15 +277,13 @@ Level 3 is the aim. It is not claimed. The known gaps are:
 - The prepare phase runs build code with network access, and its whole Gradle home
   passes to the build phase. Only the dependency files in it are checked, so other
   files that the build code leaves there are not.
-- A changed entry, such as `DataBinder.class`, is allowed to differ, but its content
-  is not checked.
 
 ## Tests
 
 - `tests/test_baseline.py` covers how test outcomes are classified over several
   runs (failing, flaky, skipped, and unstable names), the DTD rule for reports,
   and the jar comparison, including the expected year-only difference and a
-  listed changed entry.
+  listed changed entry with the pinned and with other content.
 - `tests/test_release.py` covers the release init script, the allowed jar
   differences, the dependency hashes and pins, and the comparison of two builds.
 - `tests/test_toolchain.py` checks the Gradle flags (no build cache, the worker

@@ -669,7 +669,8 @@ def _jar_bytes(version: str, binder: bytes) -> bytes:
 
 
 PUBLISHED_JAR = _jar_bytes("5.3.39", b"\xca\xfe old")
-BUILT_JAR = _jar_bytes("5.3.39.1-pharos", b"\xca\xfe fixed")
+FIXED_CLASS = b"\xca\xfe fixed"
+BUILT_JAR = _jar_bytes("5.3.39.1-pharos", FIXED_CLASS)
 
 
 def _release_files(tmp_path: Path, **updates: object) -> Path:
@@ -682,6 +683,7 @@ def _release_files(tmp_path: Path, **updates: object) -> Path:
     release = yaml.safe_load(RELEASE_SPEC_PATH.read_text(encoding="utf-8"))
     release["toolchain"] = "toolchain.yaml"
     release["dependencies"] = "pins.json"
+    release["changed_entries"][0]["sha256"] = hashlib.sha256(FIXED_CLASS).hexdigest()
     release.update(updates)
     path = tmp_path / "release.yaml"
     path.write_text(yaml.safe_dump(release), encoding="utf-8")
@@ -894,8 +896,12 @@ def test_release_build_runs_the_fork_commit_on_amd64(tmp_path: Path) -> None:
         ),
         (ReleaseDocker(jar=PUBLISHED_JAR), "do not differ"),
         (
-            ReleaseDocker(jar=_jar_bytes("5.3.39.1-pharos extra", b"\xca\xfe fixed")),
+            ReleaseDocker(jar=_jar_bytes("5.3.39.1-pharos extra", FIXED_CLASS)),
             "unexpected",
+        ),
+        (
+            ReleaseDocker(jar=_jar_bytes("5.3.39.1-pharos", b"\xca\xfe other")),
+            r"DataBinder\.class \(it has sha256 [0-9a-f]{64}, not the pinned one\)",
         ),
         (ReleaseDocker(jar=b"not a zip"), "cannot compare"),
     ],

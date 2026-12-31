@@ -25,6 +25,7 @@ from pharos.toolchain import load_release_spec
 DATA_BINDER = "org/springframework/validation/DataBinder.class"
 VERSIONED = ("META-INF/MANIFEST.MF", "META-INF/notice.txt", "META-INF/license.txt")
 REFERENCE = ArtifactRef(uri="https://example.invalid/demo.jar", sha256="0" * 64)
+FIXED_CLASS = b"\xca\xfe\xba\xbe fixed"
 
 
 def _spec() -> ReleaseSpec:
@@ -80,18 +81,22 @@ def _built() -> dict[str, bytes]:
     entries = _published()
     for name in VERSIONED:
         entries[name] = b"Spring 5.3.39.1-pharos\n"
-    entries[DATA_BINDER] = b"\xca\xfe\xba\xbe fixed"
+    entries[DATA_BINDER] = FIXED_CLASS
     return entries
 
 
 def _comparison(tmp_path: Path, built: dict[str, bytes]) -> ArtifactComparison:
     spec = _spec()
+    digest = hashlib.sha256(FIXED_CLASS).hexdigest()
     return compare_jars(
         _jar(tmp_path / "built.jar", built),
         _jar(tmp_path / "published.jar", _published()),
         REFERENCE,
         expected_version_differences(spec),
-        changed=spec.changed_entries,
+        changed=[
+            entry.model_copy(update={"sha256": digest})
+            for entry in spec.changed_entries
+        ],
     )
 
 
@@ -108,6 +113,19 @@ def test_a_fifth_difference_is_refused(tmp_path: Path) -> None:
     built["a/A.class"] = b"\xca\xfe\xba\xbe other"
 
     with pytest.raises(ValueError, match=r"a/A\.class"):
+        check_release_jar(_spec(), _comparison(tmp_path, built))
+
+
+def test_a_changed_class_that_is_not_the_reviewed_one_is_refused(
+    tmp_path: Path,
+) -> None:
+    built = _built()
+    built[DATA_BINDER] = FIXED_CLASS + b" and more"
+    digest = hashlib.sha256(built[DATA_BINDER]).hexdigest()
+
+    with pytest.raises(
+        ValueError, match=rf"DataBinder\.class \(it has sha256 {digest}, not the pinned"
+    ):
         check_release_jar(_spec(), _comparison(tmp_path, built))
 
 

@@ -1,3 +1,4 @@
+import hashlib
 import zipfile
 from pathlib import Path
 
@@ -284,7 +285,11 @@ def test_duplicate_entry_names_are_rejected(tmp_path: Path) -> None:
         compare_jars(built, published, REFERENCE, [])
 
 
-FIXED = ChangedEntry(path="a/A.class", reason="The fix.")
+FIXED = ChangedEntry(
+    path="a/A.class",
+    reason="The fix.",
+    sha256=hashlib.sha256(CLASS + b"!").hexdigest(),
+)
 
 
 def test_listed_changed_binary_entry_is_expected(tmp_path: Path) -> None:
@@ -296,6 +301,19 @@ def test_listed_changed_binary_entry_is_expected(tmp_path: Path) -> None:
     assert result.matches
     assert [(d.path, d.expected, d.reason) for d in result.differences] == [
         ("a/A.class", True, "The fix.")
+    ]
+
+
+def test_listed_changed_entry_with_other_content_is_unexpected(tmp_path: Path) -> None:
+    built = _jar(tmp_path / "built.jar", {"a/A.class": CLASS + b"?"})
+    published = _jar(tmp_path / "pub.jar", {"a/A.class": CLASS})
+
+    result = compare_jars(built, published, REFERENCE, [], changed=[FIXED])
+
+    digest = hashlib.sha256(CLASS + b"?").hexdigest()
+    assert not result.matches
+    assert [(d.path, d.expected, d.reason) for d in result.differences] == [
+        ("a/A.class", False, f"it has sha256 {digest}, not the pinned one")
     ]
 
 
