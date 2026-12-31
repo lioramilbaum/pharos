@@ -1,0 +1,27 @@
+// A project that uses the published package as site/index.html says. The Release
+// workflow builds it after publishing.
+plugins {
+    id("java")
+}
+repositories {
+    mavenCentral()
+    maven {
+        url = uri("https://pharos.lioramilbaum.com")
+        content {
+            includeVersionByRegex("org\\.springframework", "spring-context", ".*-pharos")
+        }
+    }
+}
+dependencies {
+    constraints {
+        implementation("org.springframework:spring-context:5.3.39.1-pharos")
+    }
+}
+dependencies {
+    // It depends on spring-context 5.3.39, as another library may.
+    implementation("org.springframework:spring-context-support:5.3.39")
+}
+tasks.register("copyLibs", Copy) {
+    from(configurations.runtimeClasspath)
+    into(layout.buildDirectory.dir("libs"))
+}

@@ -2,7 +2,8 @@ name: Release build
 
 # Builds the release twice on separate runners, compares the results (#12), signs them with
 # their provenance, SBOM and VEX as attestations, and verifies the signatures (#13).
-# It publishes nothing. It takes no inputs, so a caller cannot change what is built.
+# It publishes nothing: release.yml does that (#14). It takes no inputs, so a caller cannot
+# change what is built.
 
 on:
   workflow_call:

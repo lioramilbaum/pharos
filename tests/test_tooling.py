@@ -374,3 +374,61 @@ def test_an_incomplete_or_wrong_release_is_not_verified(
 
     assert result.returncode == 1
     assert "::error::Not verified" in result.stdout
+
+
+def _publish_jobs() -> dict[str, Any]:
+    text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    jobs: dict[str, Any] = yaml.safe_load(text)["jobs"]
+    return jobs
+
+
+def test_a_release_run_publishes_only_when_asked_and_only_from_main() -> None:
+    text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    # YAML 1.1 reads the key `on` as true.
+    inputs = yaml.safe_load(text)[True]["workflow_dispatch"]["inputs"]
+    jobs = _publish_jobs()
+
+    assert inputs["publish"]["type"] == "boolean"
+    assert inputs["publish"]["default"] is False
+    assert jobs["site"]["if"] == "inputs.publish && github.ref == 'refs/heads/main'"
+    # If the needed job fails or is skipped, a job without its own `if` is skipped too.
+    assert jobs["site"]["needs"] == "release"
+    assert jobs["deploy"]["needs"] == "site"
+    assert jobs["check"]["needs"] == "deploy"
+    assert not {"if"} & (jobs["deploy"].keys() | jobs["check"].keys())
+
+
+def test_only_the_deploy_job_can_publish_and_it_runs_no_repository_code() -> None:
+    text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    jobs = _publish_jobs()
+
+    assert yaml.safe_load(text)["permissions"] == {"contents": "read"}
+    publishers = {
+        name for name, job in jobs.items() if "pages" in job.get("permissions", {})
+    }
+    assert publishers == {"deploy"}
+    assert not {"permissions"} & (jobs["site"].keys() | jobs["check"].keys())
+    actions = [step["uses"].split("@")[0] for step in jobs["deploy"]["steps"]]
+    assert actions == ["actions/deploy-pages"]
+
+
+def test_the_published_files_are_checked_against_the_reviewed_list() -> None:
+    text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    checksums = ROOT / yaml.safe_load(text)["env"]["CHECKSUMS"]
+    build = next(
+        step for step in _release_jobs()["build"]["steps"] if "--spec" in str(step)
+    )
+    spec = build["run"].split("--spec ")[1].split()[0]
+    jobs = _publish_jobs()
+    site = next(step for step in jobs["site"]["steps"] if "pharos site" in str(step))
+    download = jobs["check"]["steps"][1]
+
+    assert checksums == (ROOT / spec).with_suffix(".sha256")
+    assert checksums.is_file()
+    assert '--checksums "$CHECKSUMS"' in site["run"]
+    assert 'sha256sum --check --strict "../$CHECKSUMS"' in download["run"]
+    version = load_release_spec(ROOT / spec).version
+    assert download["env"]["VERSION_URL"].endswith(f"/spring-context/{version}")
+    # A step that may fail would hide a wrong file.
+    for step in (site, *jobs["check"]["steps"]):
+        assert not {"if", "continue-on-error"} & step.keys()

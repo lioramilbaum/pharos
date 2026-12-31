@@ -57,7 +57,7 @@ stage 6, after Build and sign (4) and Publish (5).
 | Approval (#5, #11) | A bot account opens each fix's pull request. It merges only when CI is green and a maintainer has approved it | GitHub does not let authors approve their own pull requests, and GOVERNANCE.md requires a reviewer who did not write the fix. |
 | Provenance (#12) | GitHub artifact attestations, from a reusable workflow | It is built into GitHub Actions, where the builds run, and signs through Sigstore, so there are no signing keys to manage. [GitHub's documentation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) says attestations give SLSA Build Level 2, and that a reusable workflow can reach Level 3. |
 | Signatures (#13) | GitHub artifact attestations are the signatures. The provenance, the SBOM and the VEX file are each attested for every file of the release | An attestation is a Sigstore signature over the names and digests of the files, so one tool signs and verifies everything. |
-| Package store (#14) | A static HTTPS site on a domain the project's owner controls. Planned address: `https://pharos.lioramilbaum.com` | GitHub Packages [needs an access token even for public packages](https://docs.github.com/en/enterprise-server@latest/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry). Owning the domain lets the host change later. |
+| Package store (#14) | A static HTTPS site on a domain the project's owner controls. Planned address: `https://pharos.lioramilbaum.com` | GitHub Packages [needs an access token even for public packages](https://docs.github.com/en/enterprise-server@latest/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry). Owning the domain lets the host change later. The site is on GitHub Pages, which the release workflow can publish to without a stored key. |
 
 ### Version format
 
@@ -73,8 +73,16 @@ version. Putting the number before the name avoids this.
 
 Gradle also selects `5.3.39.2-pharos` over `5.3.39.1-pharos`. These were one-off
 checks on 2026-12-27, with Maven's `ComparableVersion` and with Gradle conflict
-resolution against a local repository. Version ranges, Renovate and OSV-Scanner
-are not tested yet. #3 covers them, and makes the checks repeatable.
+resolution against a local repository. Since 2026-12-31, `tests/test_version_order.py`
+repeats them with the installed Maven and Gradle, and also checks version ranges:
+
+- A range takes the highest version in it. `[5.3.39,5.3.40)` selects the Pharos version,
+  but `[5.3.39]` and `[5.3,5.3.39]` keep the vulnerable `5.3.39`.
+- In Gradle, `strictly 5.3.39` makes the build fail when something asks for the Pharos
+  version. An `enforcedPlatform` with `5.3.39` keeps `5.3.39` and gives no error, so the
+  repository's front page warns about it.
+
+Renovate and OSV-Scanner are not tested yet. Their tests need the Pharos advisories (#15).
 
 ### When a Pharos package retires
 
@@ -111,16 +119,21 @@ into the containers that run upstream code.
 - If building or publishing fails, nothing is offered upstream until it is fixed.
 - Retiring a package (#46) needs a job that watches for the upstream release, and a
   way to mark a package as replaced.
-- The store's planned address is `pharos.lioramilbaum.com`. Nothing is set up there
-  yet; #14 does that. Users put the address in their build settings, so it should
-  not change after the first release.
+- The store's address is `pharos.lioramilbaum.com` (#14). Users put it in their build
+  settings, so it should not change after the first release.
+- GitHub Pages limits a site to 1 GB and about 100 GB of traffic a month, and is not meant
+  for commercial services. One release is 6 MB. The store must move to another host before
+  it reaches those limits.
+- A published version cannot change. The release publishes only files whose SHA-256 is in a
+  list that a person reviewed and committed.
 - Scanners may keep flagging the fixed jar. The public advisory lists every
   version up to 5.3.40 as affected, and a Pharos advisory cannot change that entry.
   Clearing it depends on tools that read the VEX statement (#13).
 - `spring-web` stays flagged. The advisory names it too, and whether it needs its
   own patch is not checked in the MVP.
-- CVE-2025-22233 follows up on this fix in the same file and is not covered. The
-  release notes must say so.
+- CVE-2025-22233 follows up on this fix in the same file and is not covered. Neither are
+  the other known vulnerabilities of 5.3.39 and of its dependencies. The repository's
+  front page names them.
 
 ## Rejected alternatives
 

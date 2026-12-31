@@ -95,10 +95,12 @@ Output: `SignedBuild`, the signed artifacts with their SBOM, VEX and provenance.
 
 Output: `Publication`, recording the published version and its advisory.
 
-Open question: how other tools treat the version format. Maven and Gradle rank
-`5.3.39.1-pharos` above `5.3.39` and below `5.3.40`. Version ranges, Renovate and
-OSV-Scanner must still be tested before publishing (#3), and so must each further
-ecosystem.
+Maven and Gradle rank `5.3.39.1-pharos` above `5.3.39` and below `5.3.40`, also in version
+ranges. Tests check this with the real tools (#3). See
+[ADR 0004](decisions/0004-mvp-system-design.md#version-format).
+
+Open question: how other tools treat the version format. Renovate and OSV-Scanner must be
+tested with the Pharos advisories (#15), and so must each further ecosystem.
 
 Open question: Renovate's OSV-based alerts come from the OSV.dev database (the
 experimental, opt-in osvVulnerabilityAlerts option, direct dependencies only),
