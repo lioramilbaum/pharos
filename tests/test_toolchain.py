@@ -673,8 +673,48 @@ FIXED_CLASS = b"\xca\xfe fixed"
 BUILT_JAR = _jar_bytes("5.3.39.1-pharos", FIXED_CLASS)
 
 
+DATA_BINDER_SOURCE = "org/springframework/validation/DataBinder.java"
+
+
+def _entry(name: str, data: bytes) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as jar:
+        jar.writestr(name, data)
+    return buffer.getvalue()
+
+
+def _other_files(version: str, jar: bytes, source: bytes) -> dict[str, bytes]:
+    """The files of a release besides the main jar, by what follows the version."""
+    name = f"spring-context-{version}.jar"
+    module = {
+        "component": {"module": "spring-context", "version": version},
+        "files": [
+            {"name": name, "url": name, "size": len(jar)}
+            | {
+                algorithm: hashlib.new(algorithm, jar).hexdigest()
+                for algorithm in ("sha512", "sha256", "sha1", "md5")
+            }
+        ],
+    }
+    return {
+        "-sources.jar": _entry(DATA_BINDER_SOURCE, source),
+        "-javadoc.jar": _entry("index.html", version.encode()),
+        ".pom": (
+            "<project>\n  <artifactId>spring-context</artifactId>\n"
+            f"  <version>{version}</version>\n</project>\n"
+        ).encode(),
+        ".module": json.dumps(module, indent=2).encode(),
+    }
+
+
+PUBLISHED_FILES = _other_files("5.3.39", PUBLISHED_JAR, b"old")
+
+
 def _release_files(tmp_path: Path, **updates: object) -> Path:
-    """A release spec beside a toolchain spec whose published jar is PUBLISHED_JAR."""
+    """A release spec beside a toolchain spec whose published jar is PUBLISHED_JAR.
+
+    The other published files are PUBLISHED_FILES.
+    """
     toolchain = yaml.safe_load(SPEC_PATH.read_text(encoding="utf-8"))
     toolchain["published_sha256"] = hashlib.sha256(PUBLISHED_JAR).hexdigest()
     (tmp_path / "toolchain.yaml").write_text(
@@ -684,6 +724,12 @@ def _release_files(tmp_path: Path, **updates: object) -> Path:
     release["toolchain"] = "toolchain.yaml"
     release["dependencies"] = "pins.json"
     release["changed_entries"][0]["sha256"] = hashlib.sha256(FIXED_CLASS).hexdigest()
+    release["changed_sources"][0]["sha256"] = hashlib.sha256(b"fixed").hexdigest()
+    for item in release["outputs"]:
+        suffix = item["name"].removeprefix("spring-context-5.3.39.1-pharos")
+        if suffix != ".jar":
+            digest = hashlib.sha256(PUBLISHED_FILES[suffix]).hexdigest()
+            item["published_sha256"] = digest
     release.update(updates)
     path = tmp_path / "release.yaml"
     path.write_text(yaml.safe_dump(release), encoding="utf-8")
@@ -704,6 +750,7 @@ class ReleaseDocker:
         self,
         *,
         jar: bytes = BUILT_JAR,
+        others: dict[str, bytes] | None = None,
         missing: str | None = None,
         symlink: str | None = None,
         linked_directory: Path | None = None,
@@ -711,6 +758,7 @@ class ReleaseDocker:
     ) -> None:
         self.source_file = source_file
         self.jar = jar
+        self.others = _other_files("5.3.39.1-pharos", jar, b"fixed") | (others or {})
         self.missing = missing
         self.symlink = symlink
         self.linked_directory = linked_directory
@@ -767,11 +815,19 @@ class ReleaseDocker:
             elif output.name == MAIN_JAR:
                 target.write_bytes(self.jar)
             else:
-                target.write_bytes(output.name.encode())
+                suffix = output.name.removeprefix("spring-context-5.3.39.1-pharos")
+                target.write_bytes(self.others[suffix])
 
 
 def _publisher(url: str, body: bytes | None) -> Response:
-    return Response(PUBLISHED_JAR, None)
+    """Serve the published files, and nothing at any other address."""
+    base = (
+        "https://repo1.maven.org/maven2/org/springframework/spring-context/5.3.39/"
+        "spring-context-5.3.39"
+    )
+    assert url.startswith(base)
+    files = {".jar": PUBLISHED_JAR, **PUBLISHED_FILES}
+    return Response(files[url.removeprefix(base)], None)
 
 
 def _gradle_runs(runner: FakeRunner) -> list[list[str]]:
@@ -904,6 +960,26 @@ def test_release_build_runs_the_fork_commit_on_amd64(tmp_path: Path) -> None:
             r"DataBinder\.class \(it has sha256 [0-9a-f]{64}, not the pinned one\)",
         ),
         (ReleaseDocker(jar=b"not a zip"), "cannot compare"),
+        (
+            ReleaseDocker(others={".pom": b"<project/>"}),
+            r"pharos\.pom: unexpected difference in line 1",
+        ),
+        (
+            ReleaseDocker(others={".module": PUBLISHED_FILES[".module"]}),
+            r"pharos\.module: unexpected difference in line",
+        ),
+        (
+            ReleaseDocker(others={"-sources.jar": _entry(DATA_BINDER_SOURCE, b"x")}),
+            r"-sources\.jar: unexpected differences in .*DataBinder\.java \(it has",
+        ),
+        (
+            ReleaseDocker(others={"-javadoc.jar": _entry("script.js", b"x")}),
+            r"-javadoc\.jar: unexpected differences in index\.html, script\.js",
+        ),
+        (
+            ReleaseDocker(others={"-sources.jar": b"not a zip"}),
+            r"-sources\.jar: cannot compare",
+        ),
     ],
 )
 def test_bad_release_output_is_refused_and_nothing_is_written(
@@ -921,6 +997,29 @@ def test_bad_release_output_is_refused_and_nothing_is_written(
         )
 
     assert not output.exists() or not any(output.iterdir())
+
+
+@pytest.mark.parametrize("suffix", sorted(PUBLISHED_FILES))
+def test_published_file_that_is_not_the_pinned_one_is_refused(
+    tmp_path: Path, suffix: str
+) -> None:
+    def fetch(url: str, body: bytes | None) -> Response:
+        if url.endswith(f"5.3.39{suffix}"):
+            return Response(b"other", None)
+        return _publisher(url, body)
+
+    output = tmp_path / "out"
+
+    with pytest.raises(BuildError, match=f"5.3.39{suffix} has sha256 .* not the pinn"):
+        build_release(
+            _release_files(tmp_path),
+            tmp_path / "work",
+            output,
+            fetch=fetch,
+            runner=FakeRunner(ReleaseDocker()),
+        )
+
+    assert not output.exists()
 
 
 def test_output_below_a_directory_linked_outside_the_source_is_refused(

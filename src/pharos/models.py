@@ -446,6 +446,8 @@ BRANCH_PATTERN = r"^pharos/[0-9A-Za-z]+([._\-][0-9A-Za-z]+)*$"
 # A plain file name, so a name in a build record cannot leave its directory.
 FILE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._+\-]*$"
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+# The files of a release, after <artifact>-<version>.
+OUTPUT_SUFFIXES = (".jar", "-sources.jar", "-javadoc.jar", ".pom", ".module")
 
 
 class ChangedEntry(PharosModel):
@@ -460,10 +462,15 @@ class ChangedEntry(PharosModel):
 
 
 class ReleaseOutput(PharosModel):
-    """A file the release build makes, and its name in a Maven repository."""
+    """A file the release build makes, and its name in a Maven repository.
+
+    published_sha256 is the hash of the same file of the base version. The main jar has
+    none, because the toolchain spec pins it.
+    """
 
     path: str = Field(min_length=1)
     name: str = Field(pattern=FILE_NAME_PATTERN)
+    published_sha256: Sha256 | None = None
 
     @field_validator("path")
     @classmethod
@@ -499,6 +506,8 @@ class ReleaseSpec(PharosModel):
     outputs: tuple[ReleaseOutput, ...] = Field(min_length=1)
     version_only_entries: tuple[Annotated[str, Field(min_length=1)], ...] = ()
     changed_entries: tuple[ChangedEntry, ...] = ()
+    # The same for the sources jar.
+    changed_sources: tuple[ChangedEntry, ...] = ()
 
     @property
     def version(self) -> str:
@@ -514,11 +523,18 @@ class ReleaseSpec(PharosModel):
         names = [output.name for output in self.outputs]
         if len(set(names)) != len(names):
             raise ValueError("output names must be unique")
+        # Only these kinds can be compared with the published files.
         prefix = self.jar_name.removesuffix(".jar")
-        if not all(name.startswith(prefix) for name in names):
-            raise ValueError(f"every output name must start with {prefix!r}")
+        known = {prefix + suffix for suffix in OUTPUT_SUFFIXES}
+        if not known.issuperset(names):
+            raise ValueError(f"the output names must be among {sorted(known)}")
         if self.jar_name not in names:
             raise ValueError(f"the outputs must include {self.jar_name!r}")
+        for output in self.outputs:
+            if (output.published_sha256 is None) != (output.name == self.jar_name):
+                raise ValueError(
+                    "every output except the main jar needs a published_sha256"
+                )
         return self
 
     @model_validator(mode="after")
@@ -527,6 +543,9 @@ class ReleaseSpec(PharosModel):
         paths += [entry.path for entry in self.changed_entries]
         if len(set(paths)) != len(paths):
             raise ValueError("version_only_entries and changed_entries must not repeat")
+        sources = [entry.path for entry in self.changed_sources]
+        if len(set(sources)) != len(sources):
+            raise ValueError("changed_sources must not repeat")
         return self
 
 

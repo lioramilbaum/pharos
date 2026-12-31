@@ -13,7 +13,11 @@ from pharos.baseline import compare_jars
 from pharos.models import ArtifactComparison, ArtifactRef, ReleaseSpec
 from pharos.release import (
     check_dependencies,
+    check_javadoc_jar,
     check_release_jar,
+    check_release_module,
+    check_release_pom,
+    check_sources_jar,
     compare_builds,
     dependency_hashes,
     expected_version_differences,
@@ -154,6 +158,188 @@ def test_listed_entry_that_did_not_change_is_refused(tmp_path: Path, name: str) 
 
     with pytest.raises(ValueError, match="do not differ"):
         check_release_jar(_spec(), _comparison(tmp_path, built))
+
+
+POM = """<project>
+  <groupId>org.springframework</groupId>
+  <artifactId>spring-context</artifactId>
+  <version>{}</version>
+  <dependencies>
+    <dependency>
+      <artifactId>spring-core</artifactId>
+      <version>5.3.39</version>
+    </dependency>
+  </dependencies>
+</project>
+"""
+
+
+def test_pom_with_only_its_own_version_changed_is_accepted() -> None:
+    built = POM.format("5.3.39.1-pharos").encode()
+
+    check_release_pom(_spec(), built, POM.format("5.3.39").encode())
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("5.3.39.1-pharos", "5.3.39", "line 4: found '<version>5.3.39</version>'"),
+        ("<version>5.3.39</version>", "<version>5.3.39.1-pharos</version>", "line 8"),
+        ("spring-core", "evil", "line 7: found '<artifactId>evil</artifactId>'"),
+        ("</project>\n", "</project>\n<!-- -->\n", "line 12: .* expected no line"),
+        ("</project>\n", "", "line 11: found no line"),
+        ("\n", "\r\n", "the line endings differ"),
+    ],
+)
+def test_any_other_change_in_the_pom_is_refused(
+    old: str, new: str, message: str
+) -> None:
+    built = POM.format("5.3.39.1-pharos").replace(old, new).encode()
+
+    with pytest.raises(ValueError, match=message):
+        check_release_pom(_spec(), built, POM.format("5.3.39").encode())
+
+
+def test_published_pom_without_the_expected_version_is_refused() -> None:
+    with pytest.raises(ValueError, match="does not give its own version once"):
+        check_release_pom(_spec(), b"<project/>", b"<project/>")
+
+
+def _module(version: str, jar: bytes) -> str:
+    """A module file as Gradle writes it, with the jar in one variant."""
+    name = f"spring-context-{version}.jar"
+    details = {"name": name, "url": name, "size": len(jar)}
+    hashes = {
+        algorithm: hashlib.new(algorithm, jar).hexdigest()
+        for algorithm in ("sha512", "sha256", "sha1", "md5")
+    }
+    dependency = {"module": "spring-core", "version": {"requires": "5.3.39"}}
+    return json.dumps(
+        {
+            "formatVersion": "1.1",
+            "component": {"module": "spring-context", "version": version},
+            "variants": [{"dependencies": [dependency], "files": [details | hashes]}],
+        },
+        indent=2,
+    )
+
+
+def _check_module(built: str, published: str | None = None) -> None:
+    check_release_module(
+        _spec(),
+        built.encode(),
+        (published or _module("5.3.39", b"published jar")).encode(),
+        built_jar=b"the built jar",
+        published_jar=b"published jar",
+    )
+
+
+def test_module_with_the_version_and_the_built_jar_is_accepted() -> None:
+    _check_module(_module("5.3.39.1-pharos", b"the built jar"))
+
+
+def test_module_that_describes_another_jar_is_refused() -> None:
+    with pytest.raises(ValueError, match="unexpected difference in line"):
+        _check_module(_module("5.3.39.1-pharos", b"another jar"))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('"requires": "5.3.39"', '"requires": "5.3.39.1-pharos"'),
+        ("spring-core", "evil"),
+        ('"formatVersion": "1.1"', '"formatVersion": "1.0"'),
+    ],
+)
+def test_any_other_change_in_the_module_is_refused(old: str, new: str) -> None:
+    built = _module("5.3.39.1-pharos", b"the built jar").replace(old, new)
+
+    with pytest.raises(ValueError, match="unexpected difference in line"):
+        _check_module(built)
+
+
+def test_published_module_without_the_main_jar_is_refused() -> None:
+    published = _module("5.3.39", b"published jar").replace("5.3.39.jar", "x.jar")
+
+    with pytest.raises(ValueError, match="does not name spring-context-5"):
+        _check_module(_module("5.3.39.1-pharos", b"the built jar"), published)
+
+
+SOURCE = "org/springframework/validation/DataBinder.java"
+
+
+def _sources(tmp_path: Path, built: dict[str, bytes]) -> None:
+    spec = _spec()
+    digest = hashlib.sha256(b"fixed").hexdigest()
+    changed = [
+        entry.model_copy(update={"sha256": digest}) for entry in spec.changed_sources
+    ]
+    comparison = compare_jars(
+        _jar(tmp_path / "built.jar", built),
+        _jar(tmp_path / "published.jar", {SOURCE: b"old", "a/A.java": b"same"}),
+        REFERENCE,
+        (),
+        changed=changed,
+    )
+    check_sources_jar(spec, comparison)
+
+
+def test_sources_jar_with_the_reviewed_source_is_accepted(tmp_path: Path) -> None:
+    _sources(tmp_path, {SOURCE: b"fixed", "a/A.java": b"same"})
+
+
+@pytest.mark.parametrize(
+    ("built", "message"),
+    [
+        ({SOURCE: b"other", "a/A.java": b"same"}, r"DataBinder\.java \(it has sha256"),
+        ({SOURCE: b"old", "a/A.java": b"same"}, "do not differ"),
+        ({SOURCE: b"fixed", "a/A.java": b"other"}, r"unexpected .* a/A\.java"),
+        ({SOURCE: b"fixed"}, r"unexpected .* a/A\.java"),
+        (
+            {SOURCE: b"fixed", "a/A.java": b"same", "a/B.java": b"new"},
+            r"unexpected .* a/B\.java",
+        ),
+    ],
+)
+def test_any_other_change_in_the_sources_jar_is_refused(
+    tmp_path: Path, built: dict[str, bytes], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _sources(tmp_path, built)
+
+
+def _javadoc(tmp_path: Path, built: dict[str, bytes]) -> None:
+    published = {"index.html": b"old", "script.js": b"same"}
+    check_javadoc_jar(
+        compare_jars(
+            _jar(tmp_path / "built.jar", built),
+            _jar(tmp_path / "published.jar", published),
+            REFERENCE,
+            (),
+        )
+    )
+
+
+def test_javadoc_pages_may_differ_in_content(tmp_path: Path) -> None:
+    _javadoc(tmp_path, {"index.html": b"new", "script.js": b"same"})
+
+
+@pytest.mark.parametrize(
+    ("built", "name"),
+    [
+        ({"index.html": b"old", "script.js": b"other"}, r"script\.js"),
+        ({"script.js": b"same"}, r"index\.html"),
+        (
+            {"index.html": b"old", "script.js": b"same", "new.html": b"new"},
+            r"new\.html",
+        ),
+    ],
+)
+def test_any_other_change_in_the_javadoc_jar_is_refused(
+    tmp_path: Path, built: dict[str, bytes], name: str
+) -> None:
+    with pytest.raises(ValueError, match=f"unexpected differences in {name}"):
+        _javadoc(tmp_path, built)
 
 
 def _cache(home: Path) -> Path:

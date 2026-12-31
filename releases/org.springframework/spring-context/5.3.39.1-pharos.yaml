@@ -22,17 +22,23 @@ tasks:
   - ":spring-context:javadocJar"
   - ":spring-context:generatePomFileForMavenJavaPublication"
   - ":spring-context:generateMetadataFileForMavenJavaPublication"
+# published_sha256 is the SHA-256 of the same file on Maven Central for 5.3.39. The build
+# compares each file with it. The toolchain spec pins the published main jar.
 outputs:
   - path: spring-context/build/libs/spring-context-5.3.39.1-pharos.jar
     name: spring-context-5.3.39.1-pharos.jar
   - path: spring-context/build/libs/spring-context-5.3.39.1-pharos-sources.jar
     name: spring-context-5.3.39.1-pharos-sources.jar
+    published_sha256: 45a178257591eabdf01e4f52d45180fd676de8308f1cdde7ddaf1e4bb621543f
   - path: spring-context/build/libs/spring-context-5.3.39.1-pharos-javadoc.jar
     name: spring-context-5.3.39.1-pharos-javadoc.jar
+    published_sha256: 596d3e9b56cc44e486a4ec5014b6c08eb38b3427267411a677fb277180fa6475
   - path: spring-context/build/publications/mavenJava/pom-default.xml
     name: spring-context-5.3.39.1-pharos.pom
+    published_sha256: 47250106733c977ff96491464946efff9c8eb11fa04893fef72bf15eb6f0ec73
   - path: spring-context/build/publications/mavenJava/module.json
     name: spring-context-5.3.39.1-pharos.module
+    published_sha256: c0945a52d761e8a5046df65ced1934e9d5400a7ca55222237260b6e8fff26bfc
 # Against the published 5.3.39 jar, only these entries may differ, and each one must.
 # In these three, only the version suffix may differ.
 version_only_entries:
@@ -45,3 +51,8 @@ changed_entries:
   - path: org/springframework/validation/DataBinder.class
     reason: The fix for CVE-2024-38820.
     sha256: f96ba02ef3fdab1fa651cd2b934daa5e83c3c82a0d93c0dd30ec72321bdc92d6
+# The same for the sources jar: only these entries may differ, and each one must.
+changed_sources:
+  - path: org/springframework/validation/DataBinder.java
+    reason: The fix for CVE-2024-38820.
+    sha256: 836290178698d84e846fd25684a1eec99456f49b309588220f961a3a78d64447

@@ -53,12 +53,17 @@ from pharos.models import (
     BuildSpec,
     ChangedEntry,
     DependencyPins,
+    ExpectedDifference,
     ReleaseSpec,
 )
 from pharos.release import (
     VERIFICATION_FILE,
     check_dependencies,
+    check_javadoc_jar,
     check_release_jar,
+    check_release_module,
+    check_release_pom,
+    check_sources_jar,
     dependency_hashes,
     expected_version_differences,
     release_init_script,
@@ -582,21 +587,40 @@ def _compare(
     changed: Sequence[ChangedEntry] = (),
 ) -> ArtifactComparison:
     """Download the published jar, check its pinned hash, and compare the two."""
-    body = fetch(spec.published_url, None).body
-    digest = hashlib.sha256(body).hexdigest()
-    if digest != spec.published_sha256:
-        raise BuildError(
-            f"{spec.published_url} has sha256 {digest}, not the pinned one"
-        )
-    published = work / "published" / Path(spec.published_url).name
-    published.write_bytes(body)
-    reference = ArtifactRef(
-        uri=spec.published_url, sha256=spec.published_sha256, media_type=JAR_MEDIA_TYPE
+    published = _published(spec.published_url, spec.published_sha256, fetch, work)
+    return _compare_with(
+        published,
+        built,
+        ArtifactRef(
+            uri=spec.published_url,
+            sha256=spec.published_sha256,
+            media_type=JAR_MEDIA_TYPE,
+        ),
+        spec.expected_differences,
+        changed,
     )
+
+
+def _published(url: str, sha256: str, fetch: Fetch, work: Path) -> Path:
+    """Download a published file into the work directory, and check its pinned hash."""
+    body = fetch(url, None).body
+    digest = hashlib.sha256(body).hexdigest()
+    if digest != sha256:
+        raise BuildError(f"{url} has sha256 {digest}, not the pinned one")
+    published = work / "published" / Path(url).name
+    published.write_bytes(body)
+    return published
+
+
+def _compare_with(
+    published: Path,
+    built: Path,
+    reference: ArtifactRef,
+    expected: Sequence[ExpectedDifference],
+    changed: Sequence[ChangedEntry],
+) -> ArtifactComparison:
     try:
-        return compare_jars(
-            built, published, reference, spec.expected_differences, changed
-        )
+        return compare_jars(built, published, reference, expected, changed)
     except (ValueError, zipfile.BadZipFile) as exc:
         raise BuildError(f"cannot compare the jar: {exc}") from exc
 
@@ -824,6 +848,56 @@ def _built_outputs(release: ReleaseSpec, copy: Path) -> list[tuple[Path, str]]:
     return outputs
 
 
+def _check_other_outputs(
+    release: ReleaseSpec,
+    spec: BuildSpec,
+    files: Sequence[tuple[Path, str]],
+    jar: Path,
+    fetch: Fetch,
+    work: Path,
+) -> None:
+    """Compare every output except the main jar with the published file of its kind.
+
+    The main jar was compared before, so its published copy is in the work directory.
+    """
+    base_url = spec.published_url.rpartition("/")[0]
+    pins = {output.name: output.published_sha256 for output in release.outputs}
+    for path, name in files:
+        pin = pins[name]
+        if pin is None:
+            continue
+        url = f"{base_url}/{name.replace(release.version, release.base_version)}"
+        published = _published(url, pin, fetch, work)
+        try:
+            if name.endswith(".pom"):
+                check_release_pom(release, path.read_bytes(), published.read_bytes())
+            elif name.endswith(".module"):
+                check_release_module(
+                    release,
+                    path.read_bytes(),
+                    published.read_bytes(),
+                    built_jar=jar.read_bytes(),
+                    published_jar=(
+                        work / "published" / Path(spec.published_url).name
+                    ).read_bytes(),
+                )
+            else:
+                sources = name.endswith("-sources.jar")
+                comparison = _compare_with(
+                    published,
+                    path,
+                    ArtifactRef(uri=url, sha256=pin, media_type=JAR_MEDIA_TYPE),
+                    (),
+                    release.changed_sources if sources else (),
+                )
+                if sources:
+                    check_sources_jar(release, comparison)
+                else:
+                    check_javadoc_jar(comparison)
+        except (BuildError, ValueError) as exc:
+            raise BuildError(f"{name}: {exc}") from exc
+
+
 def _load_release(spec_path: Path) -> tuple[ReleaseSpec, Path, BuildSpec]:
     """The release spec, the path of its toolchain spec, and the build spec they make.
 
@@ -934,6 +1008,7 @@ def _build_release(
     files = _built_outputs(release, copy)
     comparison = _compare(spec, built, fetch, work, release.changed_entries)
     check_release_jar(release, comparison)
+    _check_other_outputs(release, spec, files, built, fetch, work)
 
     output.mkdir(parents=True, exist_ok=True)
     hashes: dict[str, str] = {}

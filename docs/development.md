@@ -157,6 +157,8 @@ uv run pharos validate build-record build-work/out1/build-record.json
   one only in the entries the release spec lists, and each of those differs. An entry
   in `changed_entries` must also have the SHA-256 pinned there. See
   [Changed entries](#changed-entries).
+- The build fails in the same way unless the other files match the published ones. See
+  [The other files](#the-other-files).
 - The build also fails, before it runs any upstream code, unless the source commit is
   on `source_branch` in `source_repository`. GitHub serves a commit from any fork in a
   network through any repository in it, so the commit SHA alone does not show that.
@@ -236,6 +238,27 @@ compare the result:
    jar. This shows that the options and the compiler are right.
 4. The class from the file at `source_commit` must have the pinned SHA-256.
 
+`changed_sources` is the same list for the sources jar. The pinned SHA-256 must be that
+of the source file at `source_commit`, whose difference you read in step 1.
+
+### The other files
+
+Each output except the main jar has a `published_sha256`, the SHA-256 of the same file on
+Maven Central for the base version. The build downloads that file, checks the hash and
+compares the two:
+
+- **POM:** only the project's own version may differ. The versions of the dependencies
+  must stay the upstream ones.
+- **Module file:** only the project's own version and the name, size and hashes of the
+  main jar may differ. They must be those of the main jar from this build.
+- **Sources jar:** only the entries in `changed_sources` may differ, and each one must.
+- **Javadoc jar:** the entries must have the same names, and all of them except the HTML
+  pages must be identical. The content of the pages is not checked. The build has no
+  network, so its pages leave out the links to external documentation, such as the JDK's.
+
+A person must review each `published_sha256`. Compare the file with the checksum that
+Maven Central publishes for it, in the file with the same name and `.sha1` at the end.
+
 ### Verifying the provenance
 
 1. Verify the build record:
@@ -272,8 +295,8 @@ Level 3 is the aim. It is not claimed. The known gaps are:
   maintainers can change both.
 - Files pass from the build job to the attest job as workflow artifacts. The
   compare and attest jobs download the artifact separately.
-- Only the main jar is compared with the published one. The POM, module file,
-  sources jar and javadoc jar are not.
+- The content of the HTML pages in the javadoc jar is not compared with the published
+  pages.
 - The prepare phase runs build code with network access, and its whole Gradle home
   passes to the build phase. Only the dependency files in it are checked, so other
   files that the build code leaves there are not.
@@ -284,8 +307,8 @@ Level 3 is the aim. It is not claimed. The known gaps are:
   runs (failing, flaky, skipped, and unstable names), the DTD rule for reports,
   and the jar comparison, including the expected year-only difference and a
   listed changed entry with the pinned and with other content.
-- `tests/test_release.py` covers the release init script, the allowed jar
-  differences, the dependency hashes and pins, and the comparison of two builds.
+- `tests/test_release.py` covers the release init script, the allowed differences in
+  each file, the dependency hashes and pins, and the comparison of two builds.
 - `tests/test_toolchain.py` checks the Gradle flags (no build cache, the worker
   cap, offline builds and tests with no network), the pinned image, the source
   commit check, the reviewed branch check, the pinned dependencies, the refused
