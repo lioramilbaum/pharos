@@ -1,0 +1,55 @@
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+
+// Without this plugin, Gradle does not read the BOM in a POM as a platform.
+plugins {
+    id 'java'
+}
+
+// Prints the version that Gradle selects from the test repository in each case.
+def cases = [
+    '5.3.39 and 5.3.39.1-pharos': ['5.3.39', '5.3.39.1-pharos'],
+    '5.3.39.1-pharos and 5.3.39.2-pharos': ['5.3.39.1-pharos', '5.3.39.2-pharos'],
+    '5.3.39.10-pharos and 5.3.39.2-pharos': ['5.3.39.10-pharos', '5.3.39.2-pharos'],
+    '5.3.39.10-pharos and 5.3.40': ['5.3.39.10-pharos', '5.3.40'],
+    '[5.3.39]': ['[5.3.39]'],
+    '[5.3.39,5.3.40)': ['[5.3.39,5.3.40)'],
+    '5.3.39.+': ['5.3.39.+'],
+    '5.3.+': ['5.3.+'],
+    'latest.release': ['latest.release'],
+    'strictly 5.3.39 and 5.3.39.1-pharos': ['5.3.39!!', '5.3.39.1-pharos'],
+    'platform 5.3.39 and 5.3.39.1-pharos': ['5.3.39.1-pharos'],
+    'enforcedPlatform 5.3.39 and 5.3.39.1-pharos': ['5.3.39.1-pharos'],
+]
+repositories {
+    maven { url = uri(providers.gradleProperty('repository').get()) }
+}
+def results = [:]
+cases.eachWithIndex { name, versions, index ->
+    def configuration = configurations.create("case$index") {
+        canBeConsumed = false
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, 'java-runtime'))
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, 'library'))
+        }
+    }
+    versions.each { dependencies.add(configuration.name, "org.example:lib:$it") }
+    if (name.startsWith('platform')) {
+        dependencies.add(configuration.name, dependencies.platform('org.example:bom:5.3.39'))
+    }
+    if (name.startsWith('enforcedPlatform')) {
+        dependencies.add(configuration.name, dependencies.enforcedPlatform('org.example:bom:5.3.39'))
+    }
+    results[name] = configuration.incoming.resolutionResult.rootComponent
+}
+tasks.register('order') {
+    def roots = results
+    doLast {
+        roots.each { name, root ->
+            def selected = root.get().dependencies.collect {
+                it instanceof ResolvedDependencyResult ? it.selected.moduleVersion : null
+            }
+            def versions = selected.findAll { it?.name == 'lib' }*.version.unique()
+            println(name + ' -> ' + (null in selected ? 'fails' : versions.join(' ')))
+        }
+    }
+}

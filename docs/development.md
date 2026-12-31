@@ -187,8 +187,9 @@ uv run pharos validate build-record build-work/out1/build-record.json
 The release itself is built by `.github/workflows/release.yml`, started by hand
 with `workflow_dispatch`. It calls `release-build.yml`, which builds twice on
 separate runners, compares the two builds and, only on `main`, signs the files and
-verifies the signatures. It publishes nothing: the files, the build record and the
-signatures are workflow artifacts. The compare job passes the SHA-256 of each file it
+verifies the signatures. By default it publishes nothing: the files, the build record and
+the signatures are workflow artifacts. With the `publish` box ticked, it then publishes
+them. See [Publishing a release](#publishing-a-release). The compare job passes the SHA-256 of each file it
 compared to the attest job, which downloads the files again. The attest job fails, and
 attests nothing, unless it has exactly those files.
 
@@ -358,6 +359,47 @@ gh attestation verify spring-context-5.3.39.1-pharos.jar --repo lioramilbaum/pha
 For the VEX, use `--predicate-type https://openvex.dev/ns/v0.2.0`. A file that has more
 than one attestation of the type, for example from two Release runs, prints each of them.
 
+### Publishing a release
+
+The public Maven repository is `https://pharos.lioramilbaum.com`, a static site on GitHub
+Pages. A Release run on `main` with `publish` ticked replaces the whole site, after the
+release build and its verification have passed:
+
+1. The site job runs `pharos site`. It makes the Maven layout with checksum files, a
+   `maven-metadata.xml`, the signatures, the license and notice files from the main jar,
+   and `site/index.html` as the front page.
+2. The deploy job publishes the result. It is the only job with that permission, and it
+   runs no code from this repository.
+3. The check job uses the public site without an account. It compares every file with the
+   reviewed list, verifies the signatures, and gets the package with Maven and with Gradle
+   for the projects in `tests/consumers/`, which are set up as the front page says.
+
+`<version>.sha256` beside the release spec is the reviewed list: the SHA-256 of every file
+of the release. The site job publishes nothing unless the files are exactly the listed
+ones. So a published version cannot change, and a later run can only publish the same bytes
+again. The signatures are new in each run and are not in the list. Do not change the list
+after the version is published. A new fix gets a new version.
+
+Before the first run with `publish` ticked, a person must:
+
+- Compare the list with the files of a Release run on `main` that did not publish, and with
+  an own build. Do not accept a SHA-256 only because one build produced it.
+- Read `site/index.html`. It must name the vulnerabilities that the version fixes, those
+  that it still has, and those of its dependencies.
+- In the repository settings, set the source of GitHub Pages to GitHub Actions, set the
+  custom domain, and enforce HTTPS.
+
+To make the site locally from the files of a Release run:
+
+```sh
+uv run pharos site --release-dir release --attestations attestations.jsonl \
+  --checksums releases/org.springframework/spring-context/5.3.39.1-pharos.sha256 \
+  --output-dir build-work/site
+```
+
+The site holds one version. Before a second one is published, the site job must also carry
+the files of the first, or they disappear.
+
 ### Gaps to SLSA Build Level 3
 
 Level 3 is the aim. It is not claimed. The known gaps are:
@@ -389,6 +431,9 @@ Level 3 is the aim. It is not claimed. The known gaps are:
   and the POMs that are refused.
 - `tests/test_vex.py` covers what the VEX file says about each vulnerability, that equal
   builds give the same file, and the statuses for the committed release.
+- `tests/test_site.py` covers the layout of the public repository, the files that are
+  refused, and that the front page names the release and its vulnerabilities and matches
+  the projects in `tests/consumers/`.
 - `tests/test_toolchain.py` checks the Gradle flags (no build cache, the worker
   cap, offline builds and tests with no network), the pinned image, the source
   commit check, the reviewed branch check, the pinned dependencies, the refused
@@ -403,7 +448,10 @@ Level 3 is the aim. It is not claimed. The known gaps are:
 - `tests/test_pipeline.py` runs the per-item runner with fake stages. It checks
   that nothing reaches build and signing without an approved review.
 - `tests/test_maven.py` checks Maven version ordering and the OSV and GHSA range
-  rules against the examples in the Maven specification.
+  rules against the examples in the Maven specification, and the order of Pharos versions.
+- `tests/test_version_order.py` checks how the installed Maven and Gradle order Pharos
+  versions and select from ranges, against a repository on disk. It is skipped if the tool
+  is not installed.
 - `tests/test_advisories.py` runs the merge and fetch logic against small fake
   responses in the shape the real APIs return. No test uses the network.
 - `tests/test_ranking.py` covers each ranking rule: order, the maintained
@@ -413,13 +461,15 @@ Level 3 is the aim. It is not claimed. The known gaps are:
   that a single 404 means no count and that all 404s fail, and malformed
   responses.
 - `tests/test_cli.py` covers the `pharos` command, including `advisories`,
-  `usage`, `rank`, `build`, `pin-dependencies` and `compare-builds`.
+  `usage`, `rank`, `build`, `pin-dependencies` and `compare-builds`. The test of `site` is
+  in `tests/test_site.py`.
 - `tests/test_tooling.py` checks the workflows: the `uv` version, actions pinned
   to commits, and the write permissions and time limit of the release build. It also
   runs the workflow's own check that the files to attest are the compared ones, with
   the same files and with changed, added and missing ones. It runs the verify job's
   script with a fake `gh`: a complete release passes, and a changed file, a missing
-  signature, and an SBOM or a VEX that differs from the signed one fail.
+  signature, and an SBOM or a VEX that differs from the signed one fail. It also checks
+  that only a run from `main` with `publish` ticked can publish.
 
 Stage modules in `src/pharos/stages/` raise `NotImplementedError` until their
 issue is implemented. The error names the issue.
@@ -437,9 +487,9 @@ result, ranks it (see [Ranking the work queue](#ranking-the-work-queue)) and
 uploads the queue. Only this workflow's ingest step receives `GITHUB_TOKEN`.
 
 `.github/workflows/release.yml` runs on demand and calls the reusable
-`release-build.yml` (see [Building a release](#building-a-release)). Only the
-attest job can write. It and the verify job run no code from this repository or
-upstream.
+`release-build.yml` (see [Building a release](#building-a-release)). Only the attest
+job can write attestations, and only the deploy job can publish. Those two and the verify
+job run no code from this repository or upstream.
 
 ## Tool versions
 

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pharos Maven repository</title>
+<style>
+body { font: 1rem/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+pre { overflow-x: auto; padding: 1rem; border: 1px solid; }
+</style>
+</head>
+<body>
+<h1>Pharos Maven repository</h1>
+<p>Pharos publishes security fixes for older versions of open source libraries. This site
+is a Maven repository and needs no account. The code that makes it is in
+<a href="https://github.com/lioramilbaum/pharos">lioramilbaum/pharos</a>.</p>
+
+<h2>org.springframework:spring-context 5.3.39.1-pharos</h2>
+<p>This is Spring Framework's spring-context 5.3.39 with one fix, for
+<a href="https://spring.io/security/cve-2024-38820">CVE-2024-38820</a>. The fix changes one
+source file, <code>org/springframework/validation/DataBinder.java</code>. Pharos is not
+affiliated with the Spring project, and the Spring team did not make or review this
+version.</p>
+
+<h3>What it does not fix</h3>
+<p><strong>This version still has known vulnerabilities.</strong> If you can move to a
+Spring Framework version that its team maintains, do that instead.</p>
+<p>In spring-context itself:</p>
+<ul>
+<li><a href="https://spring.io/security/cve-2025-22233">CVE-2025-22233</a></li>
+<li><a href="https://spring.io/security/cve-2026-123897">CVE-2026-123897</a></li>
+</ul>
+<p>In the Spring Framework 5.3.39 packages that it uses, which Pharos does not change:</p>
+<ul>
+<li>spring-beans:
+<a href="https://spring.io/security/cve-2026-59282">CVE-2026-59282</a> and
+<a href="https://spring.io/security/cve-2026-59374">CVE-2026-59374</a>. Like the
+vulnerability that this version fixes, CVE-2026-59374 can let a request set a field that
+<code>setDisallowedFields</code> blocks.</li>
+<li>spring-core:
+<a href="https://spring.io/security/cve-2025-41249">CVE-2025-41249</a>,
+<a href="https://spring.io/security/cve-2026-41848">CVE-2026-41848</a>,
+<a href="https://spring.io/security/cve-2026-59495">CVE-2026-59495</a> and
+<a href="https://spring.io/security/cve-2026-59496">CVE-2026-59496</a></li>
+<li>spring-expression:
+<a href="https://spring.io/security/cve-2026-41849">CVE-2026-41849</a>,
+<a href="https://spring.io/security/cve-2026-41850">CVE-2026-41850</a>,
+<a href="https://spring.io/security/cve-2026-41851">CVE-2026-41851</a>,
+<a href="https://spring.io/security/cve-2026-41852">CVE-2026-41852</a>,
+<a href="https://spring.io/security/cve-2026-47886">CVE-2026-47886</a>,
+<a href="https://spring.io/security/cve-2026-59283">CVE-2026-59283</a>,
+<a href="https://spring.io/security/cve-2026-59430">CVE-2026-59430</a> and
+<a href="https://spring.io/security/cve-2026-59431">CVE-2026-59431</a></li>
+</ul>
+<p>This list is from 31 December 2026 and is not updated automatically. It may not be
+complete, and it does not cover other Spring packages, such as spring-web.</p>
+
+<h2>Use it with Maven</h2>
+<p>Keep Maven Central first, so that Maven asks this site only for what Central does not
+have.</p>
+<pre><code>&lt;repositories&gt;
+  &lt;repository&gt;
+    &lt;id&gt;central&lt;/id&gt;
+    &lt;url&gt;https://repo.maven.apache.org/maven2&lt;/url&gt;
+  &lt;/repository&gt;
+  &lt;repository&gt;
+    &lt;id&gt;pharos&lt;/id&gt;
+    &lt;url&gt;https://pharos.lioramilbaum.com&lt;/url&gt;
+  &lt;/repository&gt;
+&lt;/repositories&gt;
+&lt;dependencyManagement&gt;
+  &lt;dependencies&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-context&lt;/artifactId&gt;
+      &lt;version&gt;5.3.39.1-pharos&lt;/version&gt;
+    &lt;/dependency&gt;
+  &lt;/dependencies&gt;
+&lt;/dependencyManagement&gt;
+</code></pre>
+
+<h2>Use it with Gradle</h2>
+<pre><code>repositories {
+    mavenCentral()
+    maven {
+        url = uri("https://pharos.lioramilbaum.com")
+        content {
+            includeVersionByRegex("org\\.springframework", "spring-context", ".*-pharos")
+        }
+    }
+}
+dependencies {
+    constraints {
+        implementation("org.springframework:spring-context:5.3.39.1-pharos")
+    }
+}
+</code></pre>
+<p>If the build has an <code>enforcedPlatform</code> that sets Spring Framework 5.3.39,
+Gradle keeps the vulnerable 5.3.39 and gives no error. Use <code>platform</code> instead.</p>
+
+<h2>Check that you have it</h2>
+<p>Run <code>mvn dependency:tree</code> or
+<code>gradle dependencies --configuration runtimeClasspath</code>. spring-context must be
+5.3.39.1-pharos. The other Spring packages stay at the version you have.</p>
+
+<h2>Verify the files</h2>
+<p>The files are in
+<a href="org/springframework/spring-context/5.3.39.1-pharos/spring-context-5.3.39.1-pharos.jar">the
+version's directory</a>, with
+<a href="org/springframework/spring-context/5.3.39.1-pharos/spring-context-5.3.39.1-pharos.cdx.json">the SBOM</a>,
+<a href="org/springframework/spring-context/5.3.39.1-pharos/spring-context-5.3.39.1-pharos.vex.json">the VEX file</a>,
+<a href="org/springframework/spring-context/5.3.39.1-pharos/build-record.json">the build record</a>,
+<a href="org/springframework/spring-context/5.3.39.1-pharos/attestations.jsonl">the signatures</a>,
+<a href="org/springframework/spring-context/5.3.39.1-pharos/license.txt">the license</a> and
+<a href="org/springframework/spring-context/5.3.39.1-pharos/notice.txt">the notices</a>.
+Download the jar and the signatures, then run:</p>
+<pre><code>gh attestation verify spring-context-5.3.39.1-pharos.jar \
+  --bundle attestations.jsonl \
+  --repo lioramilbaum/pharos \
+  --signer-workflow lioramilbaum/pharos/.github/workflows/release-build.yml \
+  --source-ref refs/heads/main \
+  --deny-self-hosted-runners
+</code></pre>
+<p>The command shows that Pharos made the file, but not that the file has the right name. To
+check that too, verify <code>build-record.json</code> in the same way, and compare the
+SHA-256 of the jar with its entry there.</p>
+</body>
+</html>

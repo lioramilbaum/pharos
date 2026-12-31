@@ -9,6 +9,7 @@
 - `build` builds the release a release spec names, and writes its build record (#12).
 - `pin-dependencies` lists what a release build downloads, for a person to review (#52).
 - `compare-builds` fails when the outputs of two builds differ (#12).
+- `site` makes the public Maven repository from the files of a release (#14).
 """
 
 import argparse
@@ -28,6 +29,7 @@ from pharos.depsdev import fetch_usage, load_usage
 from pharos.models import MODELS, AffectedList
 from pharos.ranking import RankError
 from pharos.release import RECORD_NAME, compare_builds
+from pharos.site import SiteError, build_site, read_checksums
 from pharos.stages.selection import build_queue
 from pharos.toolchain import (
     BuildError,
@@ -106,6 +108,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     compare.add_argument("first", type=Path)
     compare.add_argument("second", type=Path)
 
+    site = commands.add_parser(
+        "site", help="make the public Maven repository from the files of a release"
+    )
+    site.add_argument("--release-dir", type=Path, required=True)
+    site.add_argument("--attestations", type=Path, required=True)
+    site.add_argument("--checksums", type=Path, required=True)
+    site.add_argument("--page", type=Path, default=Path("site/index.html"))
+    site.add_argument("--output-dir", type=Path, required=True)
+
     args = parser.parse_args(argv)
     if args.command == "baseline" and args.runs < 2:
         parser.error("--runs must be at least 2")
@@ -126,6 +137,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _pin_dependencies(args.spec, args.work_dir, args.output)
     if args.command == "compare-builds":
         return _compare_builds(args.first, args.second)
+    if args.command == "site":
+        return _site(
+            args.release_dir,
+            args.attestations,
+            args.checksums,
+            args.page,
+            args.output_dir,
+        )
 
     try:
         text = args.file.read_text(encoding="utf-8")
@@ -366,4 +385,17 @@ def _compare_builds(first: Path, second: Path) -> int:
     if differences:
         return 1
     print(f"{first} and {second}: the files and dependencies are identical")
+    return 0
+
+
+def _site(
+    release_dir: Path, attestations: Path, checksums: Path, page: Path, output_dir: Path
+) -> int:
+    try:
+        reviewed = read_checksums(checksums.read_text(encoding="utf-8"))
+        version_dir = build_site(release_dir, attestations, reviewed, page, output_dir)
+    except (OSError, UnicodeDecodeError, SiteError) as exc:
+        print(f"pharos: {exc}", file=sys.stderr)
+        return 1
+    print(f"pharos: wrote {version_dir}", file=sys.stderr)
     return 0

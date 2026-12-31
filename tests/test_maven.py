@@ -26,6 +26,12 @@ ORDERED = [
     "2.3.1",
     "2.12.2",
     "2.12.6.1",
+    # Pharos versions (#3). test_version_order.py checks them with Maven and Gradle.
+    "5.3.39",
+    "5.3.39.1-pharos",
+    "5.3.39.2-pharos",
+    "5.3.39.10-pharos",
+    "5.3.40",
 ]
 
 
