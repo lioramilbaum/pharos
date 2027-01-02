@@ -2,7 +2,8 @@
 
 **Open, signed security fixes for the open source versions people actually run.**
 
-Pharos keeps the versions you already run CVE-free, without forcing a major upgrade.
+Pharos backports fixes for known vulnerabilities to the versions you already run,
+without forcing a major upgrade.
 
 ## The problem
 
@@ -47,12 +48,22 @@ See [docs/architecture.md](docs/architecture.md) for details.
 
 ## Scope
 
-The first release covers the Java/Maven ecosystem and a small set of heavily used
+Pharos starts with the Java/Maven ecosystem and a small set of heavily used
 libraries. See [tracked-projects.yaml](tracked-projects.yaml).
 
 ## Status
 
-Early planning. Nothing is published yet.
+Early stage. The first version was published on 31 December 2026:
+`org.springframework:spring-context` 5.3.39.1-pharos, in the public Maven repository
+at <https://pharos.lioramilbaum.com>.
+
+It fixes one vulnerability, CVE-2024-38820. It still has other known vulnerabilities,
+in spring-context itself and in the Spring packages that it uses. The repository's
+front page lists them, and shows how to use the version and verify its files.
+
+Not done yet for this version: an OSV advisory
+([#15](https://github.com/lioramilbaum/pharos/issues/15)) and a pull request to the
+Spring project ([#16](https://github.com/lioramilbaum/pharos/issues/16)).
 
 ## Development
 
